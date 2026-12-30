@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1035">
+<title>Plan Up — make a plan, send one link</title>
+<meta name="description" content="Post an idea, send one link, friends tap I'm in. No app install and no account needed to answer.">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script>try{var t=localStorage.getItem("planup_theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;}catch(e){}</script>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff5a3c'/%3E%3Cstop offset='1' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='26' fill='url(%23g)'/%3E%3Cpath d='M30 74V26h22a15 15 0 0 1 0 30H42' stroke='white' stroke-width='11' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='72' cy='72' r='9' fill='%23c8f169'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./" aria-label="Plan Up home">
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 100 100"><path d="M30 74V26h22a15 15 0 0 1 0 30H42" stroke="white" stroke-width="11" fill="none" stroke-linecap="round"/><circle cx="72" cy="72" r="9" fill="#c8f169"/></svg></span>
+    <span>Plan&nbsp;Up</span>
+  </a>
+  <div class="top-actions">
+    <button class="chip-btn" id="themeToggle" type="button" aria-label="Toggle light or dark theme" title="Theme: follows your system until you tap">◐</button>
+    <button class="chip-btn" id="nearMeTop" type="button">◎ Near me</button>
+    <button class="avatar-btn" id="authBtn" type="button">Log in</button>
+  </div>
+</header>
+
+<main>
+  <p id="flash" class="flash" hidden></p>
+
+  <!-- HOME / MAP -->
+  <section id="view-home">
+    <div class="hero">
+      <svg class="palms" viewBox="0 0 600 220" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+        <g fill="currentColor"><path d="M52 220c2-52 8-96 22-132l7 3c-12 38-16 80-15 129z"/><path d="M78 92C58 66 34 58 8 66c22-18 52-14 72 14z"/><path d="M82 90c-4-32 8-54 30-68-8 26-16 48-22 70z"/><path d="M84 92c18-26 44-34 70-26-24 16-48 24-68 30z"/><path d="M80 94C62 78 38 76 16 88c20-22 48-24 66-2z"/>
+        <path d="M540 220c-2-58-9-104-24-142l-7 3c13 40 17 86 16 139z"/><path d="M514 80c20-27 45-35 72-27-23-19-54-15-74 15z"/><path d="M510 78c4-33-9-56-31-70 8 27 17 50 23 72z"/><path d="M508 80c-19-27-45-35-72-27 25 17 49 25 70 31z"/></g>
+      </svg>
+      <p class="eyebrow">No install · No account to answer</p>
+      <h1>Make a plan.<br><span>Send one link.</span></h1>
+      <p class="hero-sub">The group chat has said “we should do something” for three weeks.
+        Plan Up ends that: post the idea, send <b>one link</b>, friends tap <b>“I’m in”</b>
+        in the browser. Sauna, run, coffee, party — decided in a minute, not a week.</p>
+      <div class="hero-cta">
+        <button class="primary" data-nav="create" type="button">＋ New plan</button>
+        <button class="ghost light" id="nearMe" type="button">◎ Plans near me</button>
+        <button class="ghost light" id="heroMine" type="button" hidden>🎟️ My plans</button>
+      </div>
+    </div>
+
+    <div class="map-shell">
+      <div id="publicMap" class="map hero-map"></div>
+      <div class="map-fade" aria-hidden="true"></div>
+      <div class="chips" id="catChips" role="tablist" aria-label="Filter plans"></div>
+    </div>
+
+    <div class="section-head">
+      <h2>Happening near you</h2>
+      <span class="muted small" id="publicCount"></span>
+    </div>
+    <div id="publicList" class="cards"></div>
+    <p class="privacy-line">Your location never leaves your phone. Only the pin a creator chooses is saved. No ads, no tracking.</p>
+
+    <div class="landing">
+      <div class="section-head"><h2>How it works</h2></div>
+      <div class="steps">
+        <div class="step"><span class="step-n">1</span><h3>Post the idea</h3>
+          <p>“Sauna Friday 19:00?” Title, time, pin on the map if you like. Under 30 seconds, account optional.</p></div>
+        <div class="step"><span class="step-n">2</span><h3>Send one link</h3>
+          <p>WhatsApp it, text it, shout it. Friends open it in the browser — <b>no app to install, no signup to answer</b>.</p></div>
+        <div class="step"><span class="step-n">3</span><h3>They tap “I’m in”</h3>
+          <p>In, maybe or out, plus who’s bringing what. You see the real headcount, not 47 unread messages.</p></div>
+      </div>
+
+      <div class="vs card">
+        <h2>Group chat vs Plan Up</h2>
+        <div class="vs-grid">
+          <div class="vs-col bad"><h3>💬 The group chat</h3><ul>
+            <li>“Anyone up for something?” — seen by 9, answered by none</li>
+            <li>Three dates, two venues, zero decisions</li>
+            <li>Who’s actually coming? Nobody knows, including the organizer</li>
+            <li>Money split afterwards = archaeology</li></ul></div>
+          <div class="vs-col good"><h3>🌴 Plan Up</h3><ul>
+            <li>One link, one tap: <b>I’m in</b></li>
+            <li>Time, place and pin on a map, locked in</li>
+            <li>Real headcount, maybes get nudged, capacity enforced</li>
+            <li>Expenses split automatically — who owes what, done</li></ul></div>
+        </div>
+      </div>
+
+      <div class="section-head"><h2>Everything a plan needs</h2></div>
+      <div class="features">
+        <div class="feature"><span>🔗</span><h3>No-install link</h3><p>Friends answer without the app or an account. That’s the whole trick — plans die when friends aren’t on the app yet.</p></div>
+        <div class="feature"><span>🔒🌍</span><h3>Private or public</h3><p>Private = link and invited friends only. Public = on the map, anyone requests to join, you approve.</p></div>
+        <div class="feature"><span>🗺️</span><h3>Map of what’s on</h3><p>Public plans pinned around you. Your location stays on your phone — no live tracking, ever.</p></div>
+        <div class="feature"><span>👥</span><h3>Friends &amp; profiles</h3><p>Add friends by code or link, invite them in one tap, and see who people are — bio, city, Instagram if they share it.</p></div>
+        <div class="feature"><span>🧾</span><h3>Split costs</h3><p>Add who paid for what; Plan Up works out who owes whom. No spreadsheet funeral after the party.</p></div>
+        <div class="feature"><span>🔁</span><h3>Repeats &amp; nudges</h3><p>Weekly sauna, monthly dinner. “Still on?” and nudge-the-maybes buttons instead of another group-chat spiral.</p></div>
+      </div>
+
+      <div class="jingle-banner">
+        <h2>Don’t fuck up your night<br>’cause you didn’t Plan Up.</h2>
+        <p>The little dots wrote a song about it. Eight seconds. You’ve been warned.</p>
+        <button class="push-mini" id="landingJingle" type="button">PUSH ME</button>
+      </div>
+
+      <div class="landing-cta">
+        <h2>Your next plan is one link away.</h2>
+        <button class="primary big-cta" data-nav="create" type="button">＋ Make a plan</button>
+        <p class="muted small">Free · No ads · No tracking · Works in any browser</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- CREATE -->
+  <section id="view-create" hidden>
+    <div class="page-head">
+      <p class="eyebrow dark">Under 30 seconds</p>
+      <h2 class="page-title">What’s the plan?</h2>
+      <p class="muted">Name it, pick a time, drop a pin if you like. You get one link to send everywhere.</p>
+    </div>
+    <form id="createForm" class="card form-card">
+      <label class="field"><span>Plan title *</span>
+        <input name="title" required maxlength="120" placeholder="Sauna, run, coffee, board games…" autocomplete="off">
+      </label>
+      <div class="grid2">
+        <label class="field"><span>When? *</span>
+          <input name="starts_at" type="datetime-local" required>
+        </label>
+        <label class="field"><span>Repeat</span>
+          <select name="recurring">
+            <option value="none">Just once</option>
+            <option value="weekly">Weekly (8 times)</option>
+            <option value="monthly">Monthly (6 times)</option>
+          </select>
+        </label>
+      </div>
+      <label class="field"><span>Where?</span>
+        <input name="place_name" maxlength="160" placeholder="Place name or address" autocomplete="off">
+      </label>
+      <div id="pickMap" class="map small"></div>
+      <div class="row">
+        <button type="button" class="ghost" id="pinHere">◎ Use my location for the pin</button>
+        <button type="button" class="ghost" id="clearPin">Clear pin</button>
+        <span id="pinState" class="muted small">Tap the map to drop a pin (optional).</span>
+      </div>
+      <label class="field"><span>Note</span>
+        <textarea name="note" rows="2" maxlength="1000" placeholder="Anything people should know"></textarea>
+      </label>
+      <div class="grid2">
+        <label class="field"><span>Your name <span id="creatorNameHint">*</span></span>
+          <input name="creator_name" maxlength="60" placeholder="So friends know who’s asking" autocomplete="name">
+        </label>
+        <label class="field"><span>Max people (optional)</span>
+          <input name="capacity" type="number" min="1" max="10000" placeholder="No limit">
+        </label>
+      </div>
+      <fieldset class="vis-field">
+        <legend>Who can see it?</legend>
+        <label class="vis-option"><input type="radio" name="visibility" value="private" checked>
+          <span><b>🔒 Private</b><small>Only people with your link or invited friends. They tap I’m in directly.</small></span></label>
+        <label class="vis-option"><input type="radio" name="visibility" value="public">
+          <span><b>🌍 Public</b><small>On the map for everyone. Anyone can request to join; you approve.</small></span></label>
+      </fieldset>
+      <div id="inviteFriendsBox" hidden>
+        <label class="field"><span>Invite friends</span></label>
+        <div id="inviteFriendsList" class="checks"></div>
+      </div>
+      <button class="primary big" type="submit">Create plan &amp; get link →</button>
+      <p class="muted small center">Your location is never tracked. Only the pin you choose is saved.</p>
+    </form>
+    <div id="createdBox" class="card success" hidden></div>
+  </section>
+
+  <!-- PLAN DETAIL -->
+  <section id="view-plan" hidden>
+    <button class="ghost back" id="backHome" type="button">← Map</button>
+    <div id="planDetail"></div>
+  </section>
+
+  <!-- MINE -->
+  <section id="view-mine" hidden>
+    <div class="page-head">
+      <p class="eyebrow dark">Your lineup</p>
+      <h2 class="page-title">My plans</h2>
+      <p class="muted">Plans you created on this device, plus — when logged in — plans you’re invited to or answered.</p>
+    </div>
+    <div id="mineList" class="cards"></div>
+  </section>
+
+  <!-- FRIENDS -->
+  <section id="view-friends" hidden>
+    <div class="page-head">
+      <p class="eyebrow dark">Your people</p>
+      <h2 class="page-title">Friends</h2>
+      <p class="muted">Invite by code or link. Then pull them into any plan in one tap.</p>
+    </div>
+    <div id="friendsBox"></div>
+  </section>
+
+  <!-- AUTH / PROFILE -->
+  <section id="view-auth" hidden>
+    <div class="page-head">
+      <p class="eyebrow dark">Optional, always</p>
+      <h2 class="page-title" id="authTitle">Your account</h2>
+      <p class="muted">You never need an account to answer a plan link. An account keeps your plans, friends and invites together.</p>
+    </div>
+    <div id="profileBox"></div>
+    <div class="grid2 authgrid" id="authForms">
+      <form id="loginForm" class="card form-card">
+        <h3>Log in</h3>
+        <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+        <label class="field"><span>Password</span><input name="password" type="password" required autocomplete="current-password"></label>
+        <button class="primary big" type="submit">Log in</button>
+      </form>
+      <form id="signupForm" class="card form-card">
+        <h3>Create account</h3>
+        <label class="field"><span>Name</span><input name="name" required maxlength="60" autocomplete="name"></label>
+        <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+        <label class="field"><span>Password (8+ characters)</span><input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+        <button class="primary big" type="submit">Sign up</button>
+        <p class="muted small">v1 note: no email verification and no password reset yet, so use a password you’ll remember (a unique one).</p>
+      </form>
+    </div>
+  </section>
+</main>
+
+<footer>Plan Up · No ads, no tracking, no live location. Map © OpenStreetMap contributors.</footer>
+
+<nav class="bottom-nav" aria-label="Main">
+  <button data-nav="home" class="active" type="button"><span class="nav-ico">🗺️</span><span>Map</span></button>
+  <button data-nav="mine" type="button"><span class="nav-ico">🎟️</span><span>Plans</span></button>
+  <button data-nav="create" class="fab" type="button" aria-label="New plan"><span>＋</span></button>
+  <button data-nav="friends" type="button"><span class="nav-ico">👥</span><span>Friends</span></button>
+  <button data-nav="auth" type="button"><span class="nav-ico">◉</span><span>Profile</span></button>
+</nav>
+
+<!-- FIRST-LOGIN WELCOME: PUSH ME -> fullscreen video -->
+<div id="jingleOverlay" class="jingle-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="jingleTitle">
+  <div class="push-screen" id="pushScreen">
+    <svg class="palms push-palms" viewBox="0 0 600 220" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+      <g fill="currentColor"><path d="M52 220c2-52 8-96 22-132l7 3c-12 38-16 80-15 129z"/><path d="M78 92C58 66 34 58 8 66c22-18 52-14 72 14z"/><path d="M82 90c-4-32 8-54 30-68-8 26-16 48-22 70z"/><path d="M84 92c18-26 44-34 70-26-24 16-48 24-68 30z"/>
+      <path d="M540 220c-2-58-9-104-24-142l-7 3c13 40 17 86 16 139z"/><path d="M514 80c20-27 45-35 72-27-23-19-54-15-74 15z"/><path d="M510 78c4-33-9-56-31-70 8 27 17 50 23 72z"/><path d="M508 80c-19-27-45-35-72-27 25 17 49 25 70 31z"/></g>
+    </svg>
+    <p class="eyebrow push-eyebrow">Welcome to Plan Up</p>
+    <h2 id="jingleTitle">The little dots<br>have a song for you</h2>
+    <button class="push-me" id="jinglePlay" type="button" aria-label="Push me to play the Plan Up welcome song">
+      <span class="push-ring" aria-hidden="true"></span>
+      <span class="push-ring r2" aria-hidden="true"></span>
+      <span class="push-label">PUSH<br>ME</span>
+    </button>
+    <p class="push-sub">Eight seconds of dot-based wisdom.<br>Sound on. You’ve been warned.</p>
+    <button class="push-skip" id="jingleSkip" type="button">Skip, I hate fun</button>
+  </div>
+
+  <div class="jingle-stage" id="jingleStage" hidden>
+    <video class="jingle-video" id="jingleVideo" playsinline preload="none"
+           src="welcome.mp4?v=grey2" aria-label="Plan Up welcome song video"></video>
+    <div class="jingle-confetti" id="jingleConfetti"></div>
+    <div class="blob-row" aria-hidden="true">
+      <div class="blob b1"><span class="blob-eye l"></span><span class="blob-eye r"></span><span class="blob-mouth"></span><span class="blob-cheek l"></span><span class="blob-cheek r"></span></div>
+      <div class="blob b2"><span class="blob-eye l"></span><span class="blob-eye r"></span><span class="blob-mouth"></span><span class="blob-cheek l"></span><span class="blob-cheek r"></span></div>
+      <div class="blob b3"><span class="blob-eye l"></span><span class="blob-eye r"></span><span class="blob-mouth"></span><span class="blob-cheek l"></span><span class="blob-cheek r"></span></div>
+      <div class="blob b4"><span class="blob-eye l"></span><span class="blob-eye r"></span><span class="blob-mouth"></span><span class="blob-cheek l"></span><span class="blob-cheek r"></span></div>
+      <div class="blob b5"><span class="blob-eye l"></span><span class="blob-eye r"></span><span class="blob-mouth"></span><span class="blob-cheek l"></span><span class="blob-cheek r"></span></div>
+      <span class="jingle-note n1">♪</span><span class="jingle-note n2">♫</span><span class="jingle-note n3">♪</span>
+    </div>
+    <div class="jingle-lyrics" aria-live="polite">
+      <p data-line="0">Fuck… I don’t have any plans.</p>
+      <p data-line="1">You fucked up — because you didn’t Plan Up!</p>
+      <p data-line="2" class="hook">Don’t fuck up your night ’cause you didn’t Plan Up!</p>
+      <p data-line="3">Plan Up! Plan Up!</p>
+    </div>
+    <button class="jingle-close" id="jingleClose" type="button" aria-label="Skip the welcome song">✕ Skip</button>
+  </div>
+</div>
+
+<!-- PUBLIC PROFILE -->
+<div id="profileOverlay" class="profile-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="pubProfileName">
+  <div class="profile-card" id="profileCard"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

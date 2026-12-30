@@ -1,0 +1,18 @@
+# Plan Up — Cloudflare Pages + Pages Functions + D1
+# No build step: Pages serves ./public as-is and runs ./functions as the API.
+
+name = "planup"
+compatibility_date = "2025-01-01"
+pages_build_output_dir = "public"
+
+# D1 database binding used by functions/api/[[path]].js as env.DB.
+# Database "planup" created and migrations/0001_init.sql applied remotely
+# on 2026-12-30. database_id is an identifier, not a secret.
+[[d1_databases]]
+binding = "DB"
+database_name = "planup"
+database_id = "de5f5a43-51e4-43b5-babc-e4ea2dc894d8"
+migrations_dir = "migrations"
+
+# No secrets required: accounts use PBKDF2-hashed passwords and hashed
+# session tokens stored in D1. Never put secrets in this file (public repo).

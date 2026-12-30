@@ -1,0 +1,235 @@
+# Plan Up
+
+**Make a plan. Send one link. Friends tap “I’m in”.**
+
+Plan Up turns “we should do something” group-chat loops into an actual plan:
+post an idea (sauna, run, coffee, board games), send one link, and friends
+answer **I’m in / Maybe / Out** in the browser — **no app to install and no
+account needed to answer**. That no-install link is the core idea: a plans app
+is useless if your friends aren’t on it yet.
+
+Live: https://robillionair.com/planup/
+
+## Design (v3, 2026-12-31)
+
+Neon-sunset restyle (original artwork/CSS/SVG only — palm silhouettes,
+neon pink/cyan/purple gradients, chrome-gloss headline type, beach-party
+energy; no third-party game assets/logos/fonts): sunset hero, neon-glow
+bottom nav and cards. Dark theme = neon night, light = pastel sunset;
+both follow system preference with manual toggle. Home is now also a
+landing page: hero + map + public plans first (app stays one tap away),
+then how-it-works (3 steps), group-chat-vs-Plan-Up, feature grid, jingle
+banner and CTA. Logged-in users get a My plans shortcut in the hero.
+
+## Profiles (2026-12-31)
+
+Optional public profile card per account: display name, bio, age
+(optional, 18–120 validated), Instagram handle (optional, format
+validated, links out), city, interests/tags. Edited in Profile →
+"Your public profile"; shown when others tap your name on a plan
+(organizer/attendees/comments/join requests) or in Friends, with
+plans hosted/joined counts. Privacy: optional fields are only shown
+if filled in; email and invite code are never in the public profile.
+No photo upload yet — gradient initial avatar. Migration
+`0002_profile.sql` applied remotely 2026-12-31 and recorded in
+`d1_migrations`. API: `PATCH /api/me/profile` (own profile only),
+`GET /api/users/:id/profile` (public card).
+
+## Design (v2, 2026-12-30)
+
+Consumer-grade redesign, original (no Marco branding/text/assets): map-first
+home with category filter chips and custom emoji pins, floating bottom
+navigation (Map / Plans / + New / Friends / Profile), plan cards with
+category gradient art, date badges and who's-in avatar stacks, plan detail
+hero art, designed empty states. **Light + dark themes**: follows the system
+preference by default; the ◐/🌙/☀️ header toggle (and Profile button) switches
+manually and persists the choice in localStorage (`planup_theme`); dark mode
+also darkens the OSM tiles via a CSS filter. Category art is guessed
+client-side from title keywords — no photos, no external assets beyond
+Leaflet/OSM. API and data model unchanged from v1.
+
+## Welcome jingle (2026-12-30)
+
+Registering shows a full-screen sunset **PUSH ME** screen — one big
+red button; tapping it plays the welcome video full screen
+(`requestFullscreen` where supported, 100dvh overlay fallback e.g.
+iPhone Safari, `playsinline`, `object-fit: contain` so characters and
+the PLAN UP end frame are never cropped; gradient fills the bars).
+Skip always available; video end returns home. First login on a
+device shows it once too (localStorage `planup_jingle_seen`); replay
+anytime from Profile → “🎵 Replay welcome song” or the landing-page
+PUSH ME banner. Five CSS blob characters dance while the
+welcome video plays with karaoke lyrics matching its script: a lonely
+grey blob (“Fuck… I don't have any plans”), voice-over (“You fucked
+up — because you didn't Plan Up!”), then party mode (“Don't fuck up
+your night 'cause you didn't Plan Up! Plan Up! Plan Up!”).
+Tap-to-play (browsers block audio autoplay), skip/close always
+visible, light+dark aware, reduced-motion respected.
+Playback is video-first: `public/welcome.mp4` is the 8s generated
+grey-to-party clip (540×960 H.264/AAC faststart, 852,852 bytes,
+SHA-256 `92347ed267b319ab13f0908c53eabce215edab1229a2496ffe9ba0985f947b97`,
+compressed from the 8.3 MB 720×1280 original; swapped in 2026-12-30
+replacing the first ~5s jingle clip). The frontend loads it as
+`welcome.mp4?v=grey2` and the Worker edge-cache key carries the same
+version, so replacing the video again means bumping that version in
+both places (`public/index.html`, `scripts/build-worker.mjs`).
+Embedding it in the Worker bundle was impractical (upload size), and
+R2 is not enabled on the account, so production serves it from the
+existing D1 database: base64 chunks in `static_asset_chunks`,
+reassembled by the Worker at `/planup/welcome.mp4` with edge caching
+and Range support. To replace the video, re-upload its base64 chunks
+to that table (or, once Git/Pages auto-deploy exists, Pages will serve
+`public/welcome.mp4` directly). If the video is absent or fails, a
+WebAudio-synthesized jingle (melody + beat + bass, no audio
+files/services) plays instead.
+
+Redeploy the Worker after frontend changes:
+`node scripts/build-worker.mjs` bundles API + static assets into
+`/tmp/planup-worker.js`; upload it as Worker `planup` with the D1 `DB`
+binding (route `robillionair.com/planup*` already set).
+
+## Features (v1)
+
+- **Create in under 30 seconds** — title, date/time, place, optional map pin
+  (OpenStreetMap/Leaflet, free tiles), note, optional capacity, optional
+  weekly/monthly repeat (materialises the next 8 weekly / 6 monthly dates).
+  Creator name only; account optional. You get a shareable link
+  (`?p=<code>`), copy/WhatsApp/native-share buttons.
+- **Answer by link, no signup** — open the link, add your name, tap
+  I’m in / Maybe / Out, optionally say what you’re bringing. Answering again
+  with the same name updates your answer instead of duplicating it.
+- **Accounts (optional)** — email + password signup/login, session cookie.
+  Logged-in users get My plans (created + invited + answered), a friends
+  list, and can invite friends to plans. **v1 limits, honestly:** no email
+  verification and no password reset (no mail service yet), no rate limiting
+  beyond Cloudflare’s edge — use a unique password you’ll remember.
+- **Friends via code/link** — every account has an invite code and link
+  (`?friend=<code>`); opening it and signing up/logging in adds you as
+  friends automatically (mutual). Add by code works too.
+- **Private vs public plans** — private (default) is visible only via the
+  link or to invited friends, and link holders answer directly. Public plans
+  appear on the public map/feed; anyone can **request to join** (name +
+  optional message, account optional) and the organizer approves/declines.
+  Capacity is enforced for “in” answers and approvals.
+- **Public map near you** — public plans pinned on an OpenStreetMap map;
+  optional “use my location” (browser permission) centres the map and sorts
+  by distance. Location is used on-device only and never stored; the only
+  coordinates saved are the pin a creator deliberately sets. No live tracking.
+- **Comments** on each plan (name only, or your account name).
+- **Who’s bringing what** — per-person “bringing” field shown in the list.
+- **Split costs** — add expenses (who paid, amount, what for); the total is
+  split between the organizer and everyone who’s “in”, with per-person
+  paid/balance (“owes / gets back”). Organizer can delete expenses.
+- **Nudges** — organizer can “nudge the maybes”; anyone can ask “Still on?”.
+  Nudges show on the plan page. **v1 sends no push/email notifications** —
+  re-share the link to actually reach people.
+- **Add to calendar** — `.ics` download per plan.
+- **Edit/cancel** — organizer only, via account ownership or the creator
+  token stored on the creating device (localStorage). Cancel one occurrence
+  or this-and-future repeats.
+- **Demo** — one clearly labelled DEMO public plan is seeded so the map/feed
+  isn’t empty on day one. Delete the `code='demo'` row in D1 to remove it.
+- No ads, no tracking, English UI, phone-first, works in any modern browser.
+
+## Architecture
+
+No build step, no npm dependencies — Cloudflare Pages serves files as-is:
+
+```
+public/                     static frontend (relative paths, subpath-safe)
+  index.html
+  styles.css
+  js/app.js                 UI (Leaflet via CDN for OSM maps)
+functions/api/[[path]].js   Pages Function: the whole JSON API under /api/
+migrations/0001_init.sql    D1 schema (+ labelled demo plan)
+migrations/0002_profile.sql profile fields (bio/age/instagram/city/interests)
+tests/api.test.mjs          Node tests (node:sqlite D1 shim)
+wrangler.toml               Pages + D1 binding config
+```
+
+Data lives in **Cloudflare D1** (binding `DB`): `users`, `sessions`,
+`friends`, `plans`, `responses`, `plan_invites`, `join_requests`,
+`comments`, `expenses`, `nudges`.
+
+### Auth implementation
+
+- Passwords: PBKDF2-SHA256, 100,000 iterations, per-user 16-byte random salt
+  (WebCrypto). Plaintext passwords are never stored or logged.
+- Sessions: opaque 32-byte random token in an `HttpOnly; Secure;
+  SameSite=Lax` cookie (30 days); only its SHA-256 hash is stored in D1.
+- Creator tokens (account-less organizing): random token returned once at
+  creation, kept in the creator’s localStorage, SHA-256 hash stored in D1;
+  sent as `x-creator-token` for edit/cancel/approve actions.
+- Known v1 limits: no email verification, no password reset, no login rate
+  limiting / lockout, no 2FA. Add a mail provider + rate limiting before
+  promoting accounts heavily.
+
+### API (all under `/api/`)
+
+```
+GET  /api/health
+POST /api/auth/signup | /api/auth/login | /api/auth/logout
+GET  /api/me                       user, friends, my/invited/answered plans, pending join requests
+PATCH /api/me/profile              edit own public profile (name/bio/age/instagram/city/interests)
+GET  /api/users/:id/profile        public profile card (no email/invite code)
+POST /api/friends/add              {code}
+POST /api/plans                    create (auth optional) -> plan, occurrences, creator_token
+GET  /api/plans/public             public feed/map pins
+POST /api/plans/by-codes           {codes[]} summaries (device My plans)
+GET  /api/plans/:code              plan + responses/comments/expenses/split/nudges
+POST /api/plans/:code/respond      {name,status:in|maybe|out,bringing}
+POST /api/plans/:code/join-request {name,message}        (public plans)
+POST /api/plans/:code/join-requests/:id/decision         (organizer)
+POST /api/plans/:code/comments     {name,body}
+POST /api/plans/:code/expenses     {payer_name,amount,description}
+POST /api/plans/:code/expenses/:id/delete                (organizer)
+POST /api/plans/:code/nudge        {type:maybe|still_on}
+POST /api/plans/:code/invite-friends {friend_ids[]}      (organizer + account)
+PATCH /api/plans/:code             edit (organizer)
+POST /api/plans/:code/cancel       {scope:this|future}   (organizer)
+GET  /api/plans/:code/ics          calendar file
+```
+
+## Hosting / deploy (Cloudflare free tier)
+
+Production setup (2026-12-30):
+
+1. D1 database `planup` created; `migrations/0001_init.sql` applied remotely
+   and recorded in `d1_migrations`. Its ID is in `wrangler.toml` (identifier,
+   not a secret).
+2. **Live now** as a Cloudflare Worker named `planup` (same API code as
+   `functions/api/[[path]].js`, static files embedded) with D1 binding `DB`,
+   on route `robillionair.com/planup*`. No secrets/env vars needed.
+3. **Source of truth:** GitHub repo
+   [robillionair/plan-up](https://github.com/robillionair/plan-up)
+   (created by Robin-Kevin 2026-12-31; note the hyphen). Production
+   stays on the Worker above (redeploy on change via
+   `scripts/build-worker.mjs`); Git-integrated Pages auto-deploy is
+   deliberately not switched on yet because it would need a
+   `planup-proxy` Worker in front of the existing route — evaluate
+   before changing, do not break the live route. The frontend uses
+   only relative paths, so it works at a domain root and under the
+   subpath. `public/welcome.mp4` is in the repo but production still
+   serves it from D1 chunks (see Welcome jingle).
+
+Costs: Cloudflare Pages + D1 + Workers free tiers cover a prototype and
+early real users (€0). OpenStreetMap tiles and Leaflet are free (attribution
+shown). Costs only appear at real scale (hosting/tile traffic) or if native
+store apps are added later (Apple €99/year, Google $25 once) — web-first
+avoids both.
+
+### Local development
+
+```bash
+npm test                                        # API tests (Node 20+)
+npx wrangler d1 migrations apply planup --local
+npx wrangler pages dev public                   # http://localhost:8788
+```
+
+## Roadmap / deliberately not in v1
+
+- Push/email notifications (nudges and join requests are page-visible only).
+- Email verification + password reset; login rate limiting.
+- Editing a whole recurring series at once (edit is per occurrence;
+  cancel supports this-and-future).
+- Photo uploads (profile avatar is a gradient initial for now), chat threads, payments for split costs (balances only).

@@ -1,0 +1,13 @@
+{
+  "name": "planup",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plan Up — make a plan, send one link, friends tap I'm in. No install, no account needed to answer.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "dev": "npx wrangler pages dev public",
+    "db:migrate:local": "npx wrangler d1 migrations apply planup --local",
+    "db:migrate:remote": "npx wrangler d1 migrations apply planup --remote"
+  }
+}
