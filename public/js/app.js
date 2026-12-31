@@ -7,6 +7,8 @@ const store = {
 };
 let me = null, friends = [], pin = null, pickMap = null, pickMarker = null,
     publicMap = null, publicPlans = [], myPos = null, currentPlan = null, catFilter = "all";
+let myPlans = [], pendingReqs = [], unreadNotifs = 0, searchQuery = "", sortMode = "soon";
+let selectedCat = "", selectedCover = "", currentView = "home";
 
 /* theme: system by default, manual toggle persists */
 function effectiveTheme() {
@@ -31,26 +33,75 @@ paintThemeBtn();
 
 /* category art from title keywords (original, client-side only) */
 const CATS = [
-  ["sauna|spa|bath", "🧖", "Sauna & spa", "linear-gradient(120deg,#ff8a3c,#ff2e7e)"],
-  ["run|gym|sport|football|tennis|padel|climb|yoga|workout|bike|cycling", "🏃", "Sport", "linear-gradient(120deg,#16a34a,#0d9488)"],
-  ["coffee|breakfast|brunch|lunch|dinner|food|restaurant|pizza|bbq|grill|cook", "☕", "Food & coffee", "linear-gradient(120deg,#f59e0b,#ff5a3c)"],
-  ["party|drinks|bar|beer|wine|birthday|club", "🥂", "Party", "linear-gradient(120deg,#7c3aed,#ff2e7e)"],
-  ["game|board|chess|cards|quiz|poker", "🎲", "Games", "linear-gradient(120deg,#2563eb,#7c3aed)"],
-  ["beach|swim|sea|surf|pool", "🏖️", "Beach & swim", "linear-gradient(120deg,#0891b2,#2563eb)"],
-  ["music|gig|concert|dj|karaoke", "🎵", "Music", "linear-gradient(120deg,#db2777,#7c3aed)"],
-  ["walk|hike|sunset|picnic|park|nature", "🌅", "Outdoors", "linear-gradient(120deg,#ff5a3c,#f59e0b)"],
-  ["movie|film|cinema", "🎬", "Film", "linear-gradient(120deg,#1b1035,#7c3aed)"],
-  ["work|study|code|meetup|talk", "💡", "Meetup", "linear-gradient(120deg,#0d9488,#2563eb)"],
+  ["sauna", "sauna|spa|bath", "🧖", "Sauna & spa", "linear-gradient(120deg,#ff8a3c,#ff2e7e)"],
+  ["sport", "run|gym|sport|football|tennis|padel|climb|yoga|workout|bike|cycling|yoga|climb", "🏃", "Sport", "linear-gradient(120deg,#16a34a,#0d9488)"],
+  ["food", "coffee|breakfast|brunch|lunch|dinner|food|restaurant|pizza|bbq|grill|cook|tapas|picnic", "☕", "Food & coffee", "linear-gradient(120deg,#f59e0b,#ff5a3c)"],
+  ["party", "party|drinks|bar|beer|wine|birthday|club|salsa|cocktail", "🥂", "Party", "linear-gradient(120deg,#7c3aed,#ff2e7e)"],
+  ["games", "game|board|chess|cards|quiz|poker|gaming", "🎲", "Games", "linear-gradient(120deg,#2563eb,#7c3aed)"],
+  ["beach", "beach|swim|sea|surf|pool|boat", "🏖️", "Beach & swim", "linear-gradient(120deg,#0891b2,#2563eb)"],
+  ["music", "music|gig|concert|dj|karaoke|jazz|vinyl", "🎵", "Music", "linear-gradient(120deg,#db2777,#7c3aed)"],
+  ["outdoors", "walk|hike|sunset|park|nature|stargazing|forest|cleanup", "🌅", "Outdoors", "linear-gradient(120deg,#ff5a3c,#f59e0b)"],
+  ["film", "movie|film|cinema", "🎬", "Film", "linear-gradient(120deg,#1b1035,#7c3aed)"],
+  ["meetup", "work|study|code|meetup|talk|book|language|founders", "💡", "Meetup", "linear-gradient(120deg,#0d9488,#2563eb)"],
+  ["other", "", "✨", "Other", "linear-gradient(120deg,#ff5a3c,#ff2e7e 55%,#7c3aed)"],
 ];
+function catById(id) {
+  const c = CATS.find(x => x[0] === id);
+  return c ? { id: c[0], emoji: c[2], label: c[3], grad: c[4] } : null;
+}
 function catOf(title) {
   const t = String(title || "").toLowerCase();
-  for (const [re, emoji, label, grad] of CATS)
-    if (new RegExp(re).test(t)) return { emoji, label, grad };
-  return { emoji: "✨", label: "Plan", grad: "linear-gradient(120deg,#ff5a3c,#ff2e7e 55%,#7c3aed)" };
+  for (const [id, re, emoji, label, grad] of CATS)
+    if (re && new RegExp(re).test(t)) return { id, emoji, label, grad };
+  return { id: "other", emoji: "✨", label: "Plan", grad: "linear-gradient(120deg,#ff5a3c,#ff2e7e 55%,#7c3aed)" };
 }
+function catOfPlan(p) { return catById(p && p.category) || catOf(p && p.title); }
+const COVERS = {
+  sunset: ["🌅", "Sunset", "linear-gradient(150deg,#2b1055,#ff2e88 60%,#ff8a3c)"],
+  neon: ["🌴", "Neon Vice", "linear-gradient(150deg,#150833,#7c3aed 45%,#19e3ff)"],
+  beach: ["🏖️", "Beach", "linear-gradient(150deg,#0891b2,#2dd4bf 55%,#fde68a)"],
+  sauna: ["🧖", "Sauna heat", "linear-gradient(150deg,#7c2d12,#ff5a3c 55%,#ffb03c)"],
+  party: ["🥂", "Party", "linear-gradient(150deg,#4c1170,#ff2e88 55%,#ffb03c)"],
+  forest: ["🌲", "Forest", "linear-gradient(150deg,#052e22,#16a34a 55%,#a3e635)"],
+  city: ["🌃", "City night", "linear-gradient(150deg,#111827,#4338ca 55%,#ff2e88)"],
+  food: ["🍕", "Foodie", "linear-gradient(150deg,#92400e,#f59e0b 55%,#ff5a3c)"],
+  sport: ["🏃", "Sport", "linear-gradient(150deg,#064e3b,#0d9488 55%,#19e3ff)"],
+  games: ["🎲", "Games", "linear-gradient(150deg,#1e3a8a,#7c3aed 55%,#ff2e88)"],
+  music: ["🎵", "Music", "linear-gradient(150deg,#500724,#db2777 55%,#7c3aed)"],
+  film: ["🎬", "Cinema", "linear-gradient(150deg,#09090b,#3b0764 55%,#b45309)"],
+};
+function coverOf(p) {
+  const c = COVERS[p && p.cover_preset];
+  if (c) return { emoji: c[0], label: c[1], grad: c[2] };
+  const cat = catOfPlan(p);
+  return { emoji: cat.emoji, label: cat.label, grad: cat.grad };
+}
+const imgSrc = u => !u ? "" : (u.startsWith("api/images/") ? u : u);
 const AV_COLORS = ["#ff5a3c","#7c3aed","#0d9488","#2563eb","#db2777","#d97706","#16a34a","#0891b2"];
-function avatar(name, extra = "") {
+const BLOB_COLORS = { coral: ["#ffb59d", "#ff2e7e"], violet: ["#c4b5fd", "#7c3aed"],
+  teal: ["#99f6e4", "#0d9488"], lime: ["#ecfccb", "#65a30d"], pink: ["#fbcfe8", "#db2777"],
+  blue: ["#bae6fd", "#2563eb"], sunset: ["#fde68a", "#ff5a3c"], mint: ["#bbf7d0", "#059669"] };
+function blobSVG(size, preset) {
+  const [a, b] = BLOB_COLORS[preset] || BLOB_COLORS.coral;
+  const id = "bg" + Math.random().toString(36).slice(2, 8);
+  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true">
+    <defs><radialGradient id="${id}" cx=".35" cy=".28" r=".95">
+      <stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></radialGradient></defs>
+    <path d="M50 8c20 0 36 17 36 39 0 23-16 38-36 38S14 70 14 47C14 25 30 8 50 8z" fill="url(#${id})"/>
+    <ellipse cx="37" cy="28" rx="10" ry="6" fill="#fff" opacity=".55" transform="rotate(-24 37 28)"/>
+    <circle cx="40" cy="48" r="4.6" fill="#241038"/><circle cx="60" cy="48" r="4.6" fill="#241038"/>
+    <circle cx="41.6" cy="46.4" r="1.6" fill="#fff"/><circle cx="61.6" cy="46.4" r="1.6" fill="#fff"/>
+    <path d="M41 60q9 8 18 0" stroke="#241038" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <circle cx="30" cy="58" r="5" fill="#ff9eb5" opacity=".75"/><circle cx="70" cy="58" r="5" fill="#ff9eb5" opacity=".75"/>
+    <ellipse cx="38" cy="88" rx="9" ry="5" fill="${b}"/><ellipse cx="62" cy="88" rx="9" ry="5" fill="${b}"/>
+  </svg>`;
+}
+function avatar(name, extra = "", opts = {}) {
   const n = String(name || "?").trim();
+  if (opts && opts.avatar_url)
+    return `<span class="avatar ${extra}" title="${esc(n)}"><img src="${esc(imgSrc(opts.avatar_url))}" alt="" loading="lazy"></span>`;
+  if (opts && opts.avatar_preset && BLOB_COLORS[opts.avatar_preset])
+    return `<span class="avatar ${extra}" style="background:transparent;border:0" title="${esc(n)}">${blobSVG(30, opts.avatar_preset)}</span>`;
   const initials = n.split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase() || "?";
   let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return `<span class="avatar ${extra}" style="background:${AV_COLORS[h % AV_COLORS.length]}" title="${esc(n)}">${esc(initials)}</span>`;
@@ -60,19 +111,21 @@ function dateBadge(iso) {
   return `<span class="date-badge"><b>${d.getDate()}</b><span>${d.toLocaleString(undefined,{month:"short"})}</span></span>`;
 }
 function planCard(p) {
-  const c = catOf(p.title), inN = p.counts?.in ?? 0, maybeN = p.counts?.maybe ?? 0;
+  const c = coverOf(p), cat = catOfPlan(p), inN = p.counts?.in ?? 0, maybeN = p.counts?.maybe ?? 0;
   return `<a class="plan-card" href="?p=${esc(p.code)}">
     <div class="card-art" style="background:${c.grad}">
+      ${p.cover_url ? `<img class="cover-img" src="${esc(imgSrc(p.cover_url))}" alt="" loading="lazy">` : ""}
       <span class="cat-emoji" aria-hidden="true">${c.emoji}</span>${dateBadge(p.starts_at)}
     </div>
     <div class="card-body">
-      <div>${p.is_demo ? '<span class="badge demo">Demo</span> ' : ""}<span class="badge ${p.visibility}">${esc(p.visibility)}</span>
+      <div><span class="badge ${p.visibility}">${esc(p.visibility)}</span>
+      <span class="badge">${esc(cat.label)}</span>
       ${p.status === "cancelled" ? ' <span class="badge cancelled">Cancelled</span>' : ""}</div>
       <h3>${esc(p.title)}</h3>
       <div class="card-meta">🕖 ${esc(fmtDate(p.starts_at))}${p.place_name ? `<br>📍 ${esc(p.place_name)}` : ""}
       ${myPos && p.lat != null ? `<br>◎ ${distKm(myPos, p).toFixed(1)} km away` : ""}</div>
       <div class="card-foot">
-        <span class="avatars">${avatar(p.creator_name)}${inN > 1 ? `<span class="avatar more">+${inN - 1}</span>` : ""}</span>
+        <span class="avatars">${avatar(p.creator_name, "", p.creator_avatar_url || p.creator_avatar_preset ? { avatar_url: p.creator_avatar_url, avatar_preset: p.creator_avatar_preset } : {})}${inN > 1 ? `<span class="avatar more">+${inN - 1}</span>` : ""}</span>
         <span class="in-count">${inN} in${maybeN ? ` · ${maybeN} maybe` : ""}${p.capacity ? ` · max ${p.capacity}` : ""}</span>
       </div>
     </div></a>`;
@@ -105,22 +158,30 @@ function distKm(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 function show(view) {
-  for (const v of ["home","create","plan","mine","friends","auth"])
+  if (view === "home" && me) view = "app";       // logged in = app shell, not landing
+  if (view === "landing") view = "home";          // explicit landing/map access
+  currentView = view;
+  for (const v of ["home","app","discover","create","plan","mine","friends","auth"])
     $("#view-" + v).hidden = v !== view;
+  const navFor = { app: "home", home: "home", plan: "home", friends: "auth" }[view] || view;
   document.querySelectorAll(".bottom-nav [data-nav]").forEach(b =>
-    b.classList.toggle("active", b.dataset.nav === view || (view === "plan" && b.dataset.nav === "home")));
+    b.classList.toggle("active", b.dataset.nav === navFor));
   if (view === "home") loadPublic();
+  if (view === "app") renderApp();
+  if (view === "discover") loadDiscover();
   if (view === "create") setTimeout(initPickMap, 50);
   if (view === "mine") loadMine();
   if (view === "friends") renderFriends();
   if (view === "auth") renderProfile();
   window.scrollTo({ top: 0 });
 }
-document.querySelectorAll("[data-nav]").forEach(b => b.onclick = () => {
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-nav]");
+  if (!b) return;
   history.pushState(null, "", location.pathname);
   show(b.dataset.nav);
 });
-$("#backHome").onclick = () => { history.pushState(null, "", location.pathname); show("home"); };
+$("#backHome").onclick = () => { history.pushState(null, "", location.pathname); show(me ? "app" : "landing"); };
 
 /* ---------- maps ---------- */
 function baseMap(id, center, zoom) {
@@ -154,21 +215,29 @@ function geolocate(cb) {
 $("#pinHere").onclick = () => { initPickMap(); geolocate(p => setPin(p.lat, p.lng)); };
 
 async function loadPublic() {
+  const list = $("#publicList");
+  if (list && !list.childElementCount) list.innerHTML = '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
   try {
     const data = await api("plans/public");
     publicPlans = data.plans;
-    if (myPos) publicPlans.sort((a, b) =>
+    if (sortMode === "near" && myPos) publicPlans.sort((a, b) =>
       (a.lat == null ? 1e9 : distKm(myPos, a)) - (b.lat == null ? 1e9 : distKm(myPos, b)));
+    else publicPlans.sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
     renderChips();
-    const shown = catFilter === "all" ? publicPlans
-      : publicPlans.filter(p => catOf(p.title).label === catFilter);
+    let shown = catFilter === "all" ? publicPlans
+      : publicPlans.filter(p => catOfPlan(p).label === catFilter);
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      shown = shown.filter(p => [p.title, p.place_name, p.creator_name, catOfPlan(p).label]
+        .join(" ").toLowerCase().includes(q));
+    }
     if (typeof L !== "undefined") {
       if (!publicMap) publicMap = baseMap("publicMap", myPos && [myPos.lat, myPos.lng], myPos ? 13 : 12);
       publicMap.eachLayer(l => { if (l instanceof L.Marker) publicMap.removeLayer(l); });
       const pts = [];
       for (const p of shown) if (p.lat != null) {
         pts.push([p.lat, p.lng]);
-        const c = catOf(p.title);
+        const c = coverOf(p);
         const icon = L.divIcon({ className: "", iconSize: [34, 34], iconAnchor: [17, 32],
           html: `<div class="pin-dot" style="background:${c.grad}"><span>${c.emoji}</span></div>` });
         L.marker([p.lat, p.lng], { icon }).addTo(publicMap)
@@ -181,20 +250,26 @@ async function loadPublic() {
     $("#publicCount").textContent = shown.length
       ? shown.length + (shown.length === 1 ? " public plan" : " public plans") : "";
     $("#publicList").innerHTML = shown.length ? shown.map(planCard).join("")
-      : `<div class="empty"><span class="big-emoji">🗺️</span><b>Nothing here yet</b>
-         ${catFilter === "all" ? "No public plans yet. Make the first one — set it to Public and it lands on this map."
+      : `<div class="empty"><span class="mascot-slot" data-mascot="64"></span><b>Nothing here yet</b>
+         ${searchQuery ? "No plans match that search. Try fewer words, or start the plan yourself."
+           : catFilter === "all" ? "No public plans yet. Make the first one — set it to Public and it lands on this map."
                                : "No plans in this category yet. Try another, or start one."}
-         <br><br><button class="primary" type="button" onclick="document.querySelector('.bottom-nav .fab').click()">＋ New plan</button></div>`;
+         <br><br><button class="primary" type="button" data-nav="create">＋ New plan</button></div>`;
+    paintMascots();
+    const ap = $("#appPublic");
+    if (ap) ap.innerHTML = publicPlans.slice(0, 6).map(planCard).join("");
   } catch (e) { flash(e.message, true); }
 }
 function renderChips() {
-  const labels = [...new Set(publicPlans.map(p => catOf(p.title).label))];
+  const labels = [...new Set(publicPlans.map(p => catOfPlan(p).label))];
   const all = ["all", ...labels];
   $("#catChips").innerHTML = all.map(l =>
     `<button type="button" role="tab" class="chip ${catFilter === l ? "active" : ""}" data-cat="${esc(l)}">${l === "all" ? "✨ All plans" : esc(l)}</button>`).join("");
   document.querySelectorAll("#catChips .chip").forEach(b => b.onclick = () => { catFilter = b.dataset.cat; loadPublic(); });
 }
-const nearMeGo = () => geolocate(p => { myPos = p; show("home"); flash("Showing public plans nearest to you first."); });
+const nearMeGo = () => geolocate(p => { myPos = p; sortMode = "near";
+  const sel = $("#publicSort"); if (sel) sel.value = "near";
+  show("landing"); flash("Showing public plans nearest to you first."); });
 $("#nearMe").onclick = nearMeGo;
 $("#nearMeTop").onclick = nearMeGo;
 
@@ -203,7 +278,10 @@ async function refreshMe() {
   try {
     const data = await api("me");
     me = data.user; friends = data.friends || [];
-  } catch { me = null; friends = []; }
+    myPlans = data.plans || []; pendingReqs = data.pending_join_requests || [];
+    unreadNotifs = data.unread_notifications || 0;
+  } catch { me = null; friends = []; myPlans = []; pendingReqs = []; unreadNotifs = 0; }
+  paintBell();
   $("#authBtn").textContent = me ? "◉ " + me.name : "Log in";
   const hm = $("#heroMine"); if (hm) hm.hidden = !me;
   const cn = document.querySelector('[name="creator_name"]');
@@ -238,7 +316,7 @@ function renderProfile() {
   if (!me) { box.innerHTML = ""; forms.hidden = false; $("#authTitle").textContent = "Your account"; return; }
   forms.hidden = true; $("#authTitle").textContent = "Profile";
   const tags = (me.interests || "").split(",").map(t => t.trim()).filter(Boolean);
-  box.innerHTML = `<div class="card"><div class="profile-hero">${avatar(me.name)}
+  box.innerHTML = `<div class="card"><div class="profile-hero">${avatar(me.name, "", me)}
     <div><h2 style="margin:0">${esc(me.name)}</h2><div class="muted">${esc(me.email || "")}</div>
     ${profileSummaryLine(me) ? `<div class="muted small">${esc(profileSummaryLine(me))}</div>` : ""}
     ${me.bio ? `<div style="margin-top:6px">${esc(me.bio)}</div>` : `<div class="muted small" style="margin-top:6px">No bio yet — tell people what kind of person you are below.</div>`}
@@ -271,8 +349,40 @@ function renderProfile() {
         <label class="field"><span>Interests (comma separated)</span>
           <input name="interests" maxlength="200" value="${esc(me.interests || "")}" placeholder="sauna, padel, coffee"></label>
       </div>
+      <label class="field"><span>Avatar — pick a blob, paste a photo URL, or upload</span></label>
+      <div class="avatar-preset-picker" id="avatarPresets">
+        ${Object.keys(BLOB_COLORS).map(k =>
+          `<button type="button" class="preset-pick ${me.avatar_preset === k && !me.avatar_url ? "active" : ""}" data-preset="${k}" aria-label="${k} blob avatar">${blobSVG(46, k)}</button>`).join("")}
+        <button type="button" class="preset-pick ${!me.avatar_preset && !me.avatar_url ? "active" : ""}" data-preset="" aria-label="Initials avatar">${avatar(me.name)}</button>
+      </div>
+      <label class="field"><span>Photo URL (optional, https)</span>
+        <input name="avatar_url" maxlength="500" value="${esc(me.avatar_url || "")}" placeholder="https://…"></label>
+      <div class="row"><label class="ghost file-btn">📷 Upload profile photo
+        <input type="file" id="avatarUpload" accept="image/*" hidden></label>
+        <span class="muted small" id="avatarUploadState">Resized on your device to a small JPEG (max 180 KB).</span></div>
+      <div class="row"><button class="ghost" id="profInstall" type="button">📲 Install Plan Up app</button></div>
       <button class="primary big" type="submit">Save profile</button>
     </form></div>`;
+  let chosenPreset = me.avatar_preset || "";
+  document.querySelectorAll("#avatarPresets .preset-pick").forEach(b => b.onclick = () => {
+    chosenPreset = b.dataset.preset;
+    document.querySelectorAll("#avatarPresets .preset-pick").forEach(x =>
+      x.classList.toggle("active", x === b));
+    const urlInput = document.querySelector('[name="avatar_url"]');
+    if (urlInput && chosenPreset) urlInput.value = "";
+  });
+  $("#profInstall").onclick = () => startInstall();
+  const avUp = $("#avatarUpload");
+  if (avUp) avUp.onchange = async () => {
+    if (!avUp.files[0]) return;
+    $("#avatarUploadState").textContent = "Resizing + uploading…";
+    try {
+      const url = await uploadImage(avUp.files[0]);
+      document.querySelector('[name="avatar_url"]').value = url;
+      chosenPreset = "";
+      $("#avatarUploadState").textContent = "Photo uploaded — hit Save profile.";
+    } catch (e) { $("#avatarUploadState").textContent = e.message; }
+  };
   $("#profMine").onclick = () => show("mine");
   $("#profFriends").onclick = () => show("friends");
   $("#profView").onclick = () => openProfile(me.id);
@@ -280,7 +390,7 @@ function renderProfile() {
   $("#profTheme").onclick = () => { $("#themeToggle").click(); renderProfile(); };
   $("#profLogout").onclick = async () => {
     await api("auth/logout", { method: "POST", body: "{}" });
-    flash("Logged out."); await refreshMe(); show("home");
+    flash("Logged out."); await refreshMe(); show("landing");
   };
   $("#profileForm").onsubmit = async e => {
     e.preventDefault();
@@ -289,6 +399,7 @@ function renderProfile() {
       const r = await api("me/profile", { method: "PATCH", body: JSON.stringify({
         name: f.get("name"), bio: f.get("bio"), age: f.get("age"),
         instagram: f.get("instagram"), city: f.get("city"), interests: f.get("interests"),
+        avatar_preset: chosenPreset, avatar_url: f.get("avatar_url"),
       }) });
       me = r.user;
       flash("Profile saved. That’s the card people see.");
@@ -310,7 +421,8 @@ async function openProfile(userId) {
       <button class="profile-close" id="profileClose" type="button" aria-label="Close profile">✕</button>
       <div class="profile-banner"><svg class="palms" viewBox="0 0 600 220" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><g fill="currentColor"><path d="M52 220c2-52 8-96 22-132l7 3c-12 38-16 80-15 129z"/><path d="M78 92C58 66 34 58 8 66c22-18 52-14 72 14z"/><path d="M82 90c-4-32 8-54 30-68-8 26-16 48-22 70z"/><path d="M540 220c-2-58-9-104-24-142l-7 3c13 40 17 86 16 139z"/><path d="M514 80c20-27 45-35 72-27-23-19-54-15-74 15z"/><path d="M510 78c4-33-9-56-31-70 8 27 17 50 23 72z"/></g></svg></div>
       <div class="profile-body">
-        ${avatar(u.name)}
+        ${u.avatar_url ? `<span class="avatar" style="width:84px;height:84px"><img src="${esc(imgSrc(u.avatar_url))}" alt=""></span>`
+          : u.avatar_preset ? blobSVG(84, u.avatar_preset) : avatar(u.name)}
         <h2 id="pubProfileName">${esc(u.name)}${u.age ? `, ${u.age}` : ""}</h2>
         ${u.city ? `<p class="profile-meta">📍 ${esc(u.city)}</p>` : ""}
         ${u.bio ? `<p class="profile-bio">${esc(u.bio)}</p>` : `<p class="profile-bio muted">No bio yet. Mysterious.</p>`}
@@ -342,7 +454,7 @@ $("#loginForm").onsubmit = async e => {
   try {
     const r = await api("auth/login", { method: "POST",
       body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) });
-    flash("Welcome back, " + r.user.name + "."); await refreshMe(); show("mine"); maybeShowJingle("mine");
+    flash("Welcome back, " + r.user.name + "."); await refreshMe(); show("app"); maybeShowJingle("app");
   } catch (err) { flash(err.message, true); }
 };
 $("#signupForm").onsubmit = async e => {
@@ -352,7 +464,7 @@ $("#signupForm").onsubmit = async e => {
     const r = await api("auth/signup", { method: "POST",
       body: JSON.stringify({ name: f.get("name"), email: f.get("email"), password: f.get("password") }) });
     flash("Account created. Your friend invite code: " + r.user.invite_code);
-    await refreshMe(); show("home"); showJingle("home", true); /* PUSH ME right after registering */
+    await refreshMe(); show("app"); showJingle("app", true); /* PUSH ME right after registering */
   } catch (err) { flash(err.message, true); }
 };
 
@@ -572,7 +684,9 @@ $("#createForm").onsubmit = async e => {
     title: f.get("title"), starts_at: new Date(f.get("starts_at")).toISOString(),
     recurring: f.get("recurring"), place_name: f.get("place_name"), note: f.get("note"),
     creator_name: me ? me.name : f.get("creator_name"), capacity: f.get("capacity") || null,
-    visibility: f.get("visibility"), lat: pin?.lat ?? null, lng: pin?.lng ?? null,
+    visibility: f.get("visibility"), category: selectedCat, cover_preset: selectedCover,
+    cover_url: f.get("cover_url") || "",
+    lat: pin?.lat ?? null, lng: pin?.lng ?? null,
     invite_friend_ids: [...document.querySelectorAll('[name="invite_friend"]:checked')].map(x => Number(x.value)),
   };
   try {
@@ -621,17 +735,18 @@ function renderPlan(code, d) {
   const mine = d.responses.find(r => r.name.toLowerCase() === myName.toLowerCase());
   const byStatus = s => d.responses.filter(r => r.status === s);
   const people = s => byStatus(s).length ? `<div class="people">${byStatus(s).map(r =>
-    `<div class="person"><span class="who">${avatar(r.name)}<span>${personLink(r.name, r.user_id)}${r.bringing ? `<br><span class="muted small">bringing: ${esc(r.bringing)}</span>` : ""}</span></span></div>`).join("")}</div>`
+    `<div class="person"><span class="who">${avatar(r.name, "", r)}<span>${personLink(r.name, r.user_id)}${r.bringing ? `<br><span class="muted small">bringing: ${esc(r.bringing)}</span>` : ""}</span></span></div>`).join("")}</div>`
     : `<p class="muted small">Nobody yet — be the first.</p>`;
   const url = planUrl(code);
   const euros = c => (c / 100).toFixed(2) + " €";
   const pending = d.join_requests.filter(j => j.status === "pending");
-  const cat = catOf(p.title);
+  const cat = coverOf(p);
   $("#planDetail").innerHTML = `
   <div class="plan-hero">
     <div class="plan-art" style="background:${cat.grad}">
+      ${p.cover_url ? `<img class="cover-img" src="${esc(imgSrc(p.cover_url))}" alt="">` : ""}
       <span class="cat-emoji" aria-hidden="true">${cat.emoji}</span>
-      <div>${p.is_demo ? '<span class="badge demo">Demo</span> ' : ""}
+      <div>
         <span class="badge ${p.visibility}">${esc(p.visibility)}</span>
         ${p.status === "cancelled" ? ' <span class="badge cancelled">Cancelled</span>' : ""}
         ${p.recurring !== "none" ? ` <span class="badge">Repeats ${esc(p.recurring)}</span>` : ""}</div>
@@ -639,7 +754,7 @@ function renderPlan(code, d) {
       <div class="when">🕖 ${esc(fmtDate(p.starts_at))}${p.place_name ? " · 📍 " + esc(p.place_name) : ""}</div>
     </div>
     <div class="plan-main">
-    <p style="margin-top:0"><span class="avatars">${avatar(p.creator_name)}</span>
+    <p style="margin-top:0"><span class="avatars">${avatar(p.creator_name, "", { avatar_url: p.creator_avatar_url, avatar_preset: p.creator_avatar_preset })}</span>
       ${personLink(p.creator_name, p.creator_user_id)} is organizing${p.capacity ? ` · ${p.counts.in}/${p.capacity} spots taken` : ""}</p>
     ${p.note ? `<p>${esc(p.note)}</p>` : ""}
     ${p.lat != null ? `<div id="planMap" class="map small"></div>
@@ -712,7 +827,7 @@ function renderPlan(code, d) {
   <div class="card">
     <h2>Comments</h2>
     ${d.comments.length ? d.comments.map(c =>
-      `<div class="comment">${avatar(c.name)}<div>${personLink(c.name, c.user_id)}<span class="muted small">${esc(fmtDate(c.created_at))}</span><div>${esc(c.body)}</div></div></div>`).join("")
+      `<div class="comment">${avatar(c.name, "", c)}<div>${personLink(c.name, c.user_id)}<span class="muted small">${esc(fmtDate(c.created_at))}</span><div>${esc(c.body)}</div></div></div>`).join("")
       : `<p class="muted">No comments yet.</p>`}
     ${p.status !== "cancelled" ? `<label class="field"><span>Comment as ${me ? esc(me.name) : "…"}</span>
       ${me ? "" : `<input id="commentName" maxlength="60" value="${esc(myName)}" placeholder="Your name">`}
@@ -837,7 +952,7 @@ function renderPlan(code, d) {
 
 /* ---------- mine & friends ---------- */
 async function loadMine() {
-  const codes = Object.keys(store.get("tokens", {}));
+  const codes = [...new Set([...Object.keys(store.get("tokens", {})), ...store.get("answered", [])])];
   let plans = [];
   try {
     if (codes.length) plans = (await api("plans/by-codes", { method: "POST", body: JSON.stringify({ codes }) })).plans;
@@ -873,7 +988,7 @@ function renderFriends() {
     <button class="primary" id="addFriend" type="button">Add friend</button>
     <h3>Your friends (${friends.length})</h3>
     ${friends.length ? `<div class="people">${friends.map(f =>
-      `<div class="person"><span class="who">${avatar(f.name)}<span>${personLink(f.name, f.id)}${profileSummaryLine(f) ? `<br><span class="muted small">${esc(profileSummaryLine(f))}</span>` : ""}</span></span><span class="muted">${esc(f.invite_code)}</span></div>`).join("")}</div>`
+      `<div class="person"><span class="who">${avatar(f.name, "", f)}<span>${personLink(f.name, f.id)}${profileSummaryLine(f) ? `<br><span class="muted small">${esc(profileSummaryLine(f))}</span>` : ""}</span></span><span class="muted">${esc(f.invite_code)}</span></div>`).join("")}</div>`
       : `<p class="muted">No friends yet. Send your invite link.</p>`}
   </div>`;
   $("#copyInvite").onclick = async () => { await navigator.clipboard.writeText(inviteUrl); flash("Invite link copied."); };
@@ -884,6 +999,426 @@ function renderFriends() {
       flash(r.friend.name + " added."); await refreshMe(); renderFriends();
     } catch (e) { flash(e.message, true); } };
 }
+
+
+/* ================= v4: app shell, swipe, mascot, PWA, uploads ================= */
+function paintMascots() {
+  document.querySelectorAll(".mascot-slot").forEach(el => {
+    if (!el.childElementCount) el.innerHTML = blobSVG(Number(el.dataset.mascot || 48), "coral");
+  });
+}
+function paintBell() {
+  const bell = $("#bellBtn"), badge = $("#bellBadge");
+  if (!bell) return;
+  bell.hidden = !me;
+  if (badge) { badge.hidden = !unreadNotifs; badge.textContent = unreadNotifs > 9 ? "9+" : unreadNotifs; }
+}
+$("#bellBtn").onclick = () => { show("app"); setTimeout(() =>
+  $("#appNotifs")?.scrollIntoView({ behavior: "smooth" }), 80); };
+
+const TIPS = {
+  app: ["Swipe mode is here 🃏", "Tap Swipe plans: right asks to join, left passes. Organizers accept you — no awkward group-chat begging."],
+  discover: ["How swiping works", "Right ♥ = request to join (the organizer accepts). Left ✕ = not for me, it won't show again. ↩ undoes your last swipe."],
+  install: ["Put Plan Up on your home screen", "Install it like an app — full screen, one tap, your plans right there. Tap Install app above."],
+};
+function renderTip(elId, key) {
+  const el = document.getElementById(elId); if (!el) return;
+  const dismissed = store.get("tips_dismissed", []);
+  if (dismissed.includes(key) || !TIPS[key]) { el.innerHTML = ""; return; }
+  el.innerHTML = `<div class="mascot-tip"><span class="mascot-slot" data-mascot="54"></span>
+    <div class="bubble"><b>${esc(TIPS[key][0])}</b><p>${esc(TIPS[key][1])}</p>
+    <button class="tip-x" type="button" aria-label="Dismiss tip">✕</button></div></div>`;
+  paintMascots();
+  el.querySelector(".tip-x").onclick = () => {
+    store.set("tips_dismissed", [...dismissed, key]); el.innerHTML = "";
+  };
+}
+
+/* ---- logged-in app home ---- */
+async function renderApp() {
+  if (!me) { show("landing"); return; }
+  const h = new Date().getHours();
+  $("#appGreeting").textContent = (h < 5 ? "Still up, " : h < 12 ? "Morning, " :
+    h < 18 ? "Hey, " : "Evening, ") + me.name.split(" ")[0] + " 🌴";
+  $("#appDate").textContent = new Date().toLocaleDateString(undefined,
+    { weekday: "long", day: "numeric", month: "long" });
+  paintMascots(); renderTip("mascotTip", "app");
+  const upcoming = myPlans.filter(p => p.status === "active" &&
+    new Date(p.starts_at) > new Date(Date.now() - 864e5))
+    .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
+  $("#appSub").textContent = upcoming.length
+    ? upcoming.length + (upcoming.length === 1 ? " plan" : " plans") + " coming up. Don't fuck up your night."
+    : "Nothing booked yet. The dots are getting nervous — swipe something.";
+  $("#appStats").innerHTML = `
+    <div class="stat"><b>${upcoming.length}</b><span>Upcoming</span></div>
+    <div class="stat"><b>${pendingReqs.length}</b><span>Join requests</span></div>
+    <div class="stat"><b>${friends.length}</b><span>Friends</span></div>`;
+  $("#appNext").innerHTML = upcoming.length ? upcoming.slice(0, 4).map(planCard).join("")
+    : `<div class="empty"><span class="mascot-slot" data-mascot="64"></span><b>No plans yet</b>
+       Swipe public plans or make your own — under 30 seconds.
+       <br><br><button class="primary" type="button" data-nav="discover">🃏 Swipe plans</button>
+       <button class="ghost" type="button" data-nav="create">＋ New plan</button></div>`;
+  paintMascots();
+  loadNotifications();
+  if (!publicPlans.length) loadPublic();
+  else $("#appPublic").innerHTML = publicPlans.slice(0, 6).map(planCard).join("");
+}
+const NOTIF_ICONS = { join_request: "🙋", join_decision: "🎉", comment: "💬", invite: "💌", response: "✅" };
+async function loadNotifications() {
+  const box = $("#appNotifs"); if (!box || !me) return;
+  try {
+    const data = await api("me/notifications");
+    unreadNotifs = data.unread; paintBell();
+    box.innerHTML = data.notifications.length ? data.notifications.map(n => `
+      <a class="notif ${n.read_at ? "" : "unread"}" href="${n.plan_code ? "?p=" + esc(n.plan_code) : "#"}">
+        <span class="n-ico">${NOTIF_ICONS[n.type] || "🔔"}</span>
+        <span><b>${esc(n.title)}</b>${n.body ? `<span class="n-body">${esc(n.body)}</span>` : ""}</span>
+        <time>${esc(fmtDate(n.created_at))}</time></a>`).join("")
+      : `<div class="empty"><span class="mascot-slot" data-mascot="54"></span><b>All quiet</b>
+         Join requests, approvals, invites and comments on your plans land here.</div>`;
+    paintMascots();
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+$("#notifReadAll").onclick = async () => {
+  try { await api("me/notifications/read", { method: "POST", body: "{}" });
+    unreadNotifs = 0; paintBell(); loadNotifications();
+  } catch (e) { flash(e.message, true); }
+};
+
+/* ---- swipe / discover ---- */
+let deck = [], swipeHistory = [], swipeBusy = false;
+async function loadDiscover() {
+  renderTip("swipeTip", "discover"); paintMascots();
+  const deckEl = $("#swipeDeck");
+  deckEl.innerHTML = '<div class="skel" style="height:100%"></div>';
+  try {
+    const data = await api("plans/discover");
+    const dismissed = new Set(store.get("dismissed", []));
+    const requested = new Set(store.get("requested", []));
+    deck = data.plans.filter(p => !dismissed.has(p.code) && !requested.has(p.code));
+    if (myPos) deck.sort((a, b) =>
+      (a.lat == null ? 1e9 : distKm(myPos, a)) - (b.lat == null ? 1e9 : distKm(myPos, b)));
+    swipeHistory = [];
+    renderDeck();
+  } catch (e) { deckEl.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+function swipeCardHTML(p, behind) {
+  const c = coverOf(p), cat = catOfPlan(p), inN = p.counts?.in ?? 0;
+  const spots = p.capacity ? Math.max(0, p.capacity - inN) : null;
+  return `<article class="swipe-card ${behind ? "behind" : ""}" data-code="${esc(p.code)}">
+    <span class="stamp yes">Join ♥</span><span class="stamp no">Nope</span>
+    <div class="swipe-art" style="background:${c.grad}">
+      ${p.cover_url ? `<img class="cover-img" src="${esc(imgSrc(p.cover_url))}" alt="">` : ""}
+      <span class="cat-emoji" aria-hidden="true">${c.emoji}</span>${dateBadge(p.starts_at)}
+      <div><span class="badge">${esc(cat.label)}</span>
+      ${p.full ? ' <span class="badge cancelled">Full</span>' : ""}</div>
+      <h3>${esc(p.title)}</h3>
+    </div>
+    <div class="swipe-body">
+      <div class="swipe-meta">🕖 ${esc(fmtDate(p.starts_at))}
+        ${p.place_name ? `<br>📍 ${esc(p.place_name)}` : ""}
+        ${myPos && p.lat != null ? `<br>◎ ${distKm(myPos, p).toFixed(1)} km away` : ""}</div>
+      ${p.note ? `<p class="swipe-note">${esc(p.note)}</p>` : ""}
+      <div class="swipe-foot">
+        <span class="avatars">${avatar(p.creator_name, "", { avatar_url: p.creator_avatar_url, avatar_preset: p.creator_avatar_preset })}
+        ${inN > 1 ? `<span class="avatar more">+${inN - 1}</span>` : ""}</span>
+        <span class="in-count">${personLink(p.creator_name, p.creator_user_id)} · ${inN} in${spots !== null ? ` · ${spots} spots left` : ""}</span>
+      </div>
+    </div></article>`;
+}
+function renderDeck() {
+  const deckEl = $("#swipeDeck");
+  $("#swipeUndo").disabled = !swipeHistory.length;
+  $("#swipeYes").disabled = $("#swipeNo").disabled = !deck.length;
+  if (!deck.length) {
+    deckEl.innerHTML = `<div class="swipe-card swipe-empty">
+      <span class="mascot-slot" data-mascot="84"></span>
+      <h3 style="margin:6px 0">That's the whole deck</h3>
+      <p class="muted">You've seen every public plan. Make your own, or bring back the ones you passed on.</p>
+      <div class="row" style="justify-content:center">
+        <button class="primary" type="button" data-nav="create">＋ New plan</button>
+        <button class="ghost" type="button" id="resetDismissed">↩ Bring back passed plans</button>
+      </div></div>`;
+    paintMascots();
+    $("#resetDismissed").onclick = async () => {
+      store.set("dismissed", []);
+      if (me) { try { await api("me/dismissed/reset", { method: "POST", body: "{}" }); } catch {} }
+      loadDiscover();
+    };
+    return;
+  }
+  deckEl.innerHTML = (deck[1] ? swipeCardHTML(deck[1], true) : "") + swipeCardHTML(deck[0], false);
+  attachSwipe(deckEl.querySelector(".swipe-card:not(.behind)"));
+}
+function attachSwipe(card) {
+  if (!card) return;
+  let startX = 0, dx = 0, dragging = false;
+  card.addEventListener("pointerdown", e => {
+    if (e.target.closest("button,a")) return;
+    dragging = true; startX = e.clientX; dx = 0;
+    card.setPointerCapture(e.pointerId);
+  });
+  card.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    dx = e.clientX - startX;
+    card.style.transform = `translateX(${dx}px) rotate(${dx / 18}deg)`;
+    card.querySelector(".stamp.yes").style.opacity = Math.min(1, Math.max(0, dx / 90));
+    card.querySelector(".stamp.no").style.opacity = Math.min(1, Math.max(0, -dx / 90));
+  });
+  const end = () => {
+    if (!dragging) return; dragging = false;
+    if (dx > 90) doSwipe("right");
+    else if (dx < -90) doSwipe("left");
+    else { card.style.transition = "transform .25s"; card.style.transform = "";
+      card.querySelectorAll(".stamp").forEach(s => s.style.opacity = 0);
+      setTimeout(() => card.style.transition = "", 260); }
+  };
+  card.addEventListener("pointerup", end);
+  card.addEventListener("pointercancel", end);
+}
+async function doSwipe(dir) {
+  if (swipeBusy || !deck.length) return;
+  const p = deck[0];
+  if (dir === "right" && p.full) { flash("That plan is full — swipe left or check back later.", true); renderDeck(); return; }
+  swipeBusy = true;
+  const card = $("#swipeDeck .swipe-card:not(.behind)");
+  if (card) { card.classList.add("fly");
+    card.style.transform = `translateX(${dir === "right" ? 130 : -130}%) rotate(${dir === "right" ? 14 : -14}deg)`;
+    card.style.opacity = "0"; }
+  try {
+    if (dir === "left") {
+      const dismissed = store.get("dismissed", []);
+      if (!dismissed.includes(p.code)) store.set("dismissed", [...dismissed, p.code]);
+      if (me) api(`plans/${p.code}/dismiss`, { method: "POST", body: JSON.stringify({ dismissed: true }) }).catch(() => {});
+      swipeHistory.push({ plan: p, dir });
+      deck.shift();
+      setTimeout(renderDeck, 240);
+    } else {
+      let name = me ? me.name : store.get("name", "");
+      if (!name) {
+        name = (prompt("Your name for the join request (no account needed):") || "").trim();
+        if (!name) { swipeBusy = false; renderDeck(); return; }
+        store.set("name", name);
+      }
+      const r = await api(`plans/${p.code}/join-request`, { method: "POST",
+        body: JSON.stringify({ name }) });
+      const requested = store.get("requested", []);
+      if (!requested.includes(p.code)) store.set("requested", [...requested, p.code]);
+      const answered = store.get("answered", []);
+      if (r.accepted && !answered.includes(p.code)) store.set("answered", [...answered, p.code]);
+      swipeHistory.push({ plan: p, dir, accepted: !!r.accepted, name });
+      deck.shift();
+      setTimeout(renderDeck, 240);
+      if (r.accepted) { showAccepted(p); refreshMe(); }
+      else flash("Request sent to " + p.creator_name + " — they accept you on the plan page. 🎉");
+    }
+  } catch (e) { flash(e.message, true); renderDeck(); }
+  swipeBusy = false;
+}
+async function undoSwipe() {
+  const last = swipeHistory.pop();
+  if (!last || swipeBusy) return;
+  swipeBusy = true;
+  const p = last.plan;
+  try {
+    if (last.dir === "left") {
+      store.set("dismissed", store.get("dismissed", []).filter(c => c !== p.code));
+      if (me) await api(`plans/${p.code}/dismiss`, { method: "POST", body: JSON.stringify({ dismissed: false }) });
+    } else {
+      await api(`plans/${p.code}/join-request/cancel`, { method: "POST",
+        body: JSON.stringify({ name: last.name || (me ? me.name : store.get("name", "")) }) });
+      store.set("requested", store.get("requested", []).filter(c => c !== p.code));
+      store.set("answered", store.get("answered", []).filter(c => c !== p.code));
+      refreshMe();
+    }
+    deck.unshift(p);
+    flash("Undone — card's back.");
+  } catch (e) { flash(e.message, true); swipeHistory.push(last); }
+  swipeBusy = false;
+  renderDeck();
+}
+$("#swipeYes").onclick = () => doSwipe("right");
+$("#swipeNo").onclick = () => doSwipe("left");
+$("#swipeUndo").onclick = undoSwipe;
+document.addEventListener("keydown", e => {
+  if (currentView !== "discover") return;
+  if (e.key === "ArrowRight") doSwipe("right");
+  if (e.key === "ArrowLeft") doSwipe("left");
+});
+
+/* full-screen match moment (original Plan Up design) */
+function showAccepted(p) {
+  let ov = $("#acceptedOverlay");
+  if (!ov) {
+    ov = document.createElement("div");
+    ov.id = "acceptedOverlay"; ov.className = "accepted-overlay";
+    ov.setAttribute("role", "dialog"); ov.setAttribute("aria-modal", "true");
+    ov.setAttribute("aria-label", "It's a plan — you are accepted");
+    document.body.appendChild(ov);
+  }
+  const c = coverOf(p);
+  const confetti = Array.from({length: 42}, (_, i) =>
+    `<i style="left:${(i * 37) % 100}%;animation-delay:${(i % 14) * 0.14}s;background:${["#4ade80","#ff2e88","#19e3ff","#ffb03c","#c8f169","#7c3aed"][i % 6]};${i % 3 ? "" : "border-radius:50%"}"></i>`).join("");
+  ov.innerHTML = `<div class="match-bg" style="background:${c.grad}">
+      ${p.cover_url ? `<img class="cover-img" src="${esc(imgSrc(p.cover_url))}" alt="">` : ""}
+      <div class="match-shade"></div><div class="match-confetti" aria-hidden="true">${confetti}</div>
+      <div class="match-content">
+        <p class="match-eyebrow">✓ Accepted — you're in</p>
+        <h2 class="match-title">It's a plan!</h2>
+        <div class="match-pair">
+          <span class="match-orb cover-orb" style="background:${c.grad}">${c.emoji}</span>
+          <span class="match-heart" aria-hidden="true">♥</span>
+          <span class="match-orb mascot-orb">${blobSVG(92, "coral")}</span>
+        </div>
+        <h3 class="match-plan">${esc(p.title)}</h3>
+        <p class="match-meta">🕖 ${esc(fmtDate(p.starts_at))}${p.place_name ? `<br>📍 ${esc(p.place_name)}` : ""}
+          <br>with ${esc(p.creator_name)} · saved to My plans</p>
+        <div class="match-actions">
+          <a class="match-primary" href="?p=${esc(p.code)}">See plan</a>
+          <button class="match-ghost" id="acceptedKeep" type="button">Keep swiping</button>
+        </div>
+        <button class="match-mine" id="acceptedMine" type="button">Go to My plans →</button>
+      </div></div>`;
+  ov.hidden = false;
+  document.body.style.overflow = "hidden";
+  const close = () => { ov.hidden = true; document.body.style.overflow = ""; };
+  $("#acceptedKeep").onclick = close;
+  $("#acceptedMine").onclick = () => { close(); show("mine"); };
+}
+/* ---- category + cover pickers (create form) ---- */
+function renderPickers() {
+  const cp = $("#catPicker");
+  if (cp) {
+    cp.innerHTML = `<button type="button" class="cat-pick ${!selectedCat ? "active" : ""}" data-cat="">✨ Auto</button>` +
+      CATS.map(([id, , emoji, label]) =>
+        `<button type="button" class="cat-pick ${selectedCat === id ? "active" : ""}" data-cat="${id}">${emoji} ${label}</button>`).join("");
+    cp.querySelectorAll(".cat-pick").forEach(b => b.onclick = () => {
+      selectedCat = b.dataset.cat; renderPickers();
+    });
+  }
+  const vp = $("#coverPicker");
+  if (vp) {
+    vp.innerHTML = `<button type="button" class="cover-pick ${!selectedCover ? "active" : ""}" data-cover=""
+        style="background:linear-gradient(150deg,#374151,#111827)"><span>✨</span>Auto</button>` +
+      Object.entries(COVERS).map(([id, [emoji, label, grad]]) =>
+        `<button type="button" class="cover-pick ${selectedCover === id ? "active" : ""}" data-cover="${id}"
+          style="background:${grad}"><span>${emoji}</span>${label}</button>`).join("");
+    vp.querySelectorAll(".cover-pick").forEach(b => b.onclick = () => {
+      selectedCover = b.dataset.cover; renderPickers();
+    });
+  }
+}
+renderPickers();
+
+/* ---- image upload: client-side resize/compress, then POST ---- */
+async function uploadImage(file) {
+  if (!me) throw new Error("Log in to upload a photo (or paste an image URL).");
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) throw new Error("That image could not be read.");
+  const maxDim = 900;
+  const scale = Math.min(1, maxDim / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  let quality = 0.82, dataUrl = canvas.toDataURL("image/jpeg", quality);
+  while (dataUrl.length > 240000 && quality > 0.4) {  // ~180 KB decoded cap
+    quality -= 0.12;
+    dataUrl = canvas.toDataURL("image/jpeg", quality);
+  }
+  if (dataUrl.length > 245000) throw new Error("Image still too large after compression.");
+  const r = await api("images", { method: "POST", body: JSON.stringify({ data_url: dataUrl }) });
+  return r.url;
+}
+const coverUp = $("#coverUpload");
+if (coverUp) coverUp.onchange = async () => {
+  if (!coverUp.files[0]) return;
+  $("#coverUploadState").textContent = "Resizing + uploading…";
+  try {
+    const url = await uploadImage(coverUp.files[0]);
+    document.querySelector('[name="cover_url"]').value = url;
+    $("#coverUploadState").textContent = "Cover photo uploaded ✓";
+  } catch (e) { $("#coverUploadState").textContent = e.message; }
+};
+
+/* ---- search / sort ---- */
+let searchTimer = null;
+const searchInput = $("#publicSearch");
+if (searchInput) searchInput.addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { searchQuery = searchInput.value.trim(); loadPublic(); }, 250);
+});
+const sortSel = $("#publicSort");
+if (sortSel) sortSel.onchange = () => {
+  sortMode = sortSel.value;
+  if (sortMode === "near" && !myPos) geolocate(p => { myPos = p; loadPublic(); });
+  else loadPublic();
+};
+
+/* ---- PWA install ---- */
+let deferredInstall = null;
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault(); deferredInstall = e; maybeShowInstallBanner();
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstall = null; $("#installBanner").hidden = true;
+  flash("Plan Up installed. See you on the home screen 🌴");
+});
+function installDismissedRecently() {
+  const t = store.get("install_dismissed_at", 0);
+  return t && Date.now() - t < 14 * 864e5;
+}
+function maybeShowInstallBanner() {
+  if (isStandalone() || installDismissedRecently()) return;
+  if (!deferredInstall && !isIOS()) return;
+  $("#installSub").textContent = isIOS()
+    ? "iPhone: Share → Add to Home Screen. Full screen, one tap."
+    : "Home-screen app, full screen, one tap to your plans.";
+  $("#installBanner").hidden = false; paintMascots();
+}
+async function startInstall() {
+  if (isStandalone()) { flash("Plan Up is already installed on this device 🌴"); return; }
+  if (deferredInstall) {
+    deferredInstall.prompt();
+    const choice = await deferredInstall.userChoice.catch(() => null);
+    if (choice && choice.outcome === "accepted") $("#installBanner").hidden = true;
+    deferredInstall = null;
+    return;
+  }
+  const body = $("#installSheetBody");
+  body.innerHTML = isIOS()
+    ? `<p class="muted">iPhone/iPad has no install button in the browser — Apple hides it in the Share menu. Two taps:</p>
+       <ol class="install-steps">
+         <li><span class="n">1</span><span>Tap <b>Share</b> ⬆️ at the bottom of Safari</span></li>
+         <li><span class="n">2</span><span>Tap <b>Add to Home Screen</b>, then <b>Add</b></span></li>
+       </ol>
+       <p class="muted small">Plan Up then opens full screen like a real app, blob icon and all.</p>`
+    : `<p class="muted">Your browser hasn't offered the install prompt yet. In Chrome/Edge:</p>
+       <ol class="install-steps">
+         <li><span class="n">1</span><span>Open the browser menu <b>⋮</b></span></li>
+         <li><span class="n">2</span><span>Tap <b>Install app</b> / <b>Add to Home screen</b></span></li>
+       </ol>
+       <p class="muted small">On Android Chrome the Install button here usually works directly after a few seconds on the page.</p>`;
+  $("#installSheet").hidden = false; paintMascots();
+}
+$("#installGo").onclick = startInstall;
+$("#installDismiss").onclick = () => {
+  store.set("install_dismissed_at", Date.now());
+  $("#installBanner").hidden = true;
+};
+$("#installSheetClose").onclick = () => $("#installSheet").hidden = true;
+$("#installSheet").addEventListener("click", e => {
+  if (e.target.id === "installSheet") e.currentTarget.hidden = true;
+});
+const qaInstall = $("#qaInstall"); if (qaInstall) qaInstall.onclick = startInstall;
+setTimeout(maybeShowInstallBanner, 2500); // iOS path (no prompt event)
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost"))
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+paintMascots();
+
 
 /* ---------- boot ---------- */
 (async function boot() {
@@ -896,5 +1431,5 @@ function renderFriends() {
   if (q.get("p")) openPlan(q.get("p"));
   else if (q.get("friend")) { show(me ? "friends" : "auth");
     if (!me) flash("Sign up or log in and you’ll be added as friends automatically."); }
-  else show("home");
+  else show(me ? "app" : "landing");
 })();

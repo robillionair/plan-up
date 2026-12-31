@@ -10,6 +10,64 @@ is useless if your friends aren’t on it yet.
 
 Live: https://robillionair.com/planup/
 
+## v4 app polish (2026-12-31)
+
+- **Logged-in app shell**: after login you land in the app (greeting, stats,
+  quick actions, up-next, notifications, public feed) — the landing page is
+  for logged-out visitors. Bottom nav: Home / Swipe / + / Plans / Profile.
+- **Swipe / Discover**: card deck of public plans. Drag, buttons or arrow
+  keys. Right = request to join (organizer approves for real user events),
+  left = not interested (persisted per account, localStorage when anonymous),
+  undo last swipe, full plans can't be swiped right. Accepted joins get a
+  full-screen **"It's a plan!"** match moment (confetti, cover + mascot,
+  green accent, See plan / Keep swiping).
+- **Tallinn seed**: 40 made-up events all over Tallinn (Kalamaja, Telliskivi,
+  Kadriorg, Pirita, Lasnamäe, Mustamäe, Nõmme, …) with pins, capacities and
+  who's-in counts, seeded by `migrations/0005_demo_seed.sql`. Per
+  Robin-Kevin's call they carry **no demo/sample wording in the UI**;
+  internally `is_demo=1` (deletion flag) + `auto_accept=1` (swipe-right is
+  accepted instantly and lands in My plans; real user public events keep
+  owner approval). Delete all seed:
+  `DELETE FROM responses/join_requests/comments WHERE plan_id IN (SELECT id FROM plans WHERE is_demo=1); DELETE FROM plans WHERE is_demo=1;`
+- **Mascot**: the coral blob from the welcome video (original SVG) is the
+  guide (feature tips, empty states, PUSH ME), the favicon
+  (`public/favicon.svg`) and the app icons (`public/icons/`, 192/512/
+  maskable/apple-touch).
+- **PWA install**: `manifest.webmanifest` (standalone, `/planup/` scope) +
+  `sw.js` (shell cache, network-first navigation, `/api/` and video never
+  cached). Android/Chrome: custom Install banner via `beforeinstallprompt`.
+  **iPhone: yes, possible** — iOS has no install-prompt API, so the app
+  detects iOS Safari and shows Share → Add to Home Screen instructions;
+  it then opens full screen like a native app.
+- **More features**: category picker at creation (11 categories, stored,
+  used for art/chips/search), search + soonest/nearest sort on the public
+  feed, in-app notifications (join requests/decisions, comments, invites,
+  responses) with bell badge.
+- **Photos**: event cover picker (12 preset neon scenes) + cover image URL
+  + upload; profile avatar blob presets (8 colours) + photo URL + upload.
+  Uploads are client-side resized/compressed to a small JPEG (≤900 px,
+  ≤180 KB), auth required, server validates magic bytes + size + per-user
+  cap (40), served at `/planup/api/images/<id>` (alias `/planup/media/<id>`)
+  with immutable caching; replacing an avatar deletes the old image.
+- **Photo storage / R2**: uploads currently store as base64 chunks in D1
+  (works today, €0). Code is R2-ready: if the Worker has an R2 binding
+  `MEDIA`, new uploads go to R2 automatically. **R2 is not enabled on the
+  account yet** (API returns 10042 "Please enable R2 through the Cloudflare
+  Dashboard"). Enabling needs a payment method on file even for the free
+  tier (10 GB-month storage, 1M writes, 10M reads/month, $0 egress;
+  overage $0.015/GB-month). Steps for Robin-Kevin: Cloudflare Dashboard →
+  R2 Object Storage → enable/purchase R2 plan (add payment method; $0 while
+  inside free tier) → create bucket `planup-media` → tell Muse, who binds
+  it as `MEDIA` to Worker `planup` (keeping the D1 `DB` binding) and
+  redeploys. Workers KV free tier (1 GB, 100k reads/day, 1k writes/day)
+  was evaluated and not used: D1 chunks are already live and KV's write cap
+  is worse for uploads. Preset art/icons ship in the repo/Worker bundle.
+- UI component styling inspired by uiverse.io patterns (glass cards,
+  gradient-glow buttons, neon chips, skeleton shimmer) — original CSS,
+  no copied code.
+- Migrations `0003_v4.sql`, `0004_images.sql`, `0005_demo_seed.sql` applied
+  to production D1 2026-12-31 and recorded in `d1_migrations`. Tests 17/17.
+
 ## Design (v3, 2026-12-31)
 
 Neon-sunset restyle (original artwork/CSS/SVG only — palm silhouettes,
@@ -143,6 +201,10 @@ public/                     static frontend (relative paths, subpath-safe)
 functions/api/[[path]].js   Pages Function: the whole JSON API under /api/
 migrations/0001_init.sql    D1 schema (+ labelled demo plan)
 migrations/0002_profile.sql profile fields (bio/age/instagram/city/interests)
+migrations/0003_v4.sql      categories, swipe dismissals, notifications
+migrations/0004_images.sql  avatars, covers, image uploads, auto_accept
+migrations/0005_demo_seed.sql 40 Tallinn seed events (is_demo=1, auto_accept=1)
+public/manifest.webmanifest + sw.js + favicon.svg + icons/  PWA + mascot
 tests/api.test.mjs          Node tests (node:sqlite D1 shim)
 wrangler.toml               Pages + D1 binding config
 ```
@@ -175,6 +237,13 @@ GET  /api/users/:id/profile        public profile card (no email/invite code)
 POST /api/friends/add              {code}
 POST /api/plans                    create (auth optional) -> plan, occurrences, creator_token
 GET  /api/plans/public             public feed/map pins
+GET  /api/plans/discover           swipe deck (excludes own/dismissed/requested)
+POST /api/plans/:code/dismiss      swipe left (persisted when logged in)
+POST /api/plans/:code/join-request/cancel  undo swipe right
+GET  /api/me/notifications         in-app notifications
+POST /api/me/notifications/read    mark read
+POST /api/images                   upload photo (auth, <=180KB, R2 if bound else D1)
+GET  /api/images/:id               serve uploaded photo (alias /media/:id)
 POST /api/plans/by-codes           {codes[]} summaries (device My plans)
 GET  /api/plans/:code              plan + responses/comments/expenses/split/nudges
 POST /api/plans/:code/respond      {name,status:in|maybe|out,bringing}

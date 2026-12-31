@@ -4,28 +4,90 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1b1035">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Plan Up">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <title>Plan Up — make a plan, send one link</title>
 <meta name="description" content="Post an idea, send one link, friends tap I'm in. No app install and no account needed to answer.">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script>try{var t=localStorage.getItem("planup_theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;}catch(e){}</script>
 <link rel="stylesheet" href="styles.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff5a3c'/%3E%3Cstop offset='1' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='26' fill='url(%23g)'/%3E%3Cpath d='M30 74V26h22a15 15 0 0 1 0 30H42' stroke='white' stroke-width='11' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='72' cy='72' r='9' fill='%23c8f169'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 </head>
 <body>
 <header class="top">
   <a class="brand" href="./" aria-label="Plan Up home">
-    <span class="mark" aria-hidden="true"><svg viewBox="0 0 100 100"><path d="M30 74V26h22a15 15 0 0 1 0 30H42" stroke="white" stroke-width="11" fill="none" stroke-linecap="round"/><circle cx="72" cy="72" r="9" fill="#c8f169"/></svg></span>
+    <span class="mark mascot-slot" data-mascot="34" aria-hidden="true"></span>
     <span>Plan&nbsp;Up</span>
   </a>
   <div class="top-actions">
     <button class="chip-btn" id="themeToggle" type="button" aria-label="Toggle light or dark theme" title="Theme: follows your system until you tap">◐</button>
     <button class="chip-btn" id="nearMeTop" type="button">◎ Near me</button>
+    <button class="chip-btn bell" id="bellBtn" type="button" aria-label="Notifications" hidden>🔔<span class="bell-badge" id="bellBadge" hidden></span></button>
     <button class="avatar-btn" id="authBtn" type="button">Log in</button>
   </div>
 </header>
 
 <main>
   <p id="flash" class="flash" hidden></p>
+  <div id="installBanner" class="install-banner" hidden>
+    <span class="mascot-slot" data-mascot="44" aria-hidden="true"></span>
+    <div class="install-text"><b>Install Plan Up</b><span id="installSub">Home-screen app, full screen, one tap to your plans.</span></div>
+    <button class="primary install-go" id="installGo" type="button">Install</button>
+    <button class="install-x" id="installDismiss" type="button" aria-label="Dismiss install banner">✕</button>
+  </div>
+
+  <!-- APP HOME (logged in) -->
+  <section id="view-app" hidden>
+    <div class="app-head">
+      <div>
+        <p class="eyebrow dark" id="appDate"></p>
+        <h2 class="app-greeting" id="appGreeting">Hey</h2>
+        <p class="muted" id="appSub">What are we doing, then?</p>
+      </div>
+      <span class="mascot-slot app-mascot" data-mascot="76" aria-hidden="true"></span>
+    </div>
+    <div id="mascotTip"></div>
+    <div class="stat-row" id="appStats"></div>
+    <div class="quick-actions">
+      <button class="qa qa-swipe" data-nav="discover" type="button"><span>🃏</span>Swipe plans</button>
+      <button class="qa" data-nav="create" type="button"><span>＋</span>New plan</button>
+      <button class="qa" data-nav="friends" type="button"><span>👥</span>Friends</button>
+      <button class="qa" id="qaInstall" type="button"><span>📲</span>Install app</button>
+    </div>
+    <div class="section-head"><h2>Up next for you</h2>
+      <button class="ghost small-btn" data-nav="mine" type="button">All my plans</button></div>
+    <div id="appNext" class="cards"></div>
+    <div class="section-head"><h2>Notifications</h2>
+      <button class="ghost small-btn" id="notifReadAll" type="button">Mark all read</button></div>
+    <div id="appNotifs"></div>
+    <div class="section-head"><h2>Public near you</h2>
+      <button class="ghost small-btn" data-nav="discover" type="button">Swipe instead 🃏</button></div>
+    <div id="appPublic" class="cards"></div>
+  </section>
+
+  <!-- DISCOVER / SWIPE -->
+  <section id="view-discover" hidden>
+    <div class="page-head discover-head">
+      <p class="eyebrow dark">Discover</p>
+      <h2 class="page-title">Swipe a plan</h2>
+      <p class="muted">Swipe <b>right</b> to ask to join — the organizer accepts you. Swipe <b>left</b> if it’s not for you. No pressure, the dots judge silently.</p>
+    </div>
+    <div id="swipeTip"></div>
+    <div class="swipe-wrap" id="swipeWrap">
+      <div class="swipe-deck" id="swipeDeck" aria-live="polite"></div>
+      <div class="swipe-actions">
+        <button class="swipe-btn no" id="swipeNo" type="button" aria-label="Not interested (swipe left)">✕</button>
+        <button class="swipe-btn undo" id="swipeUndo" type="button" aria-label="Undo last swipe" disabled>↩</button>
+        <button class="swipe-btn yes" id="swipeYes" type="button" aria-label="Request to join (swipe right)">♥</button>
+      </div>
+      <p class="muted small center swipe-keys">Drag the card, use the buttons, or ← → arrow keys</p>
+    </div>
+  </section>
 
   <!-- HOME / MAP -->
   <section id="view-home">
@@ -55,6 +117,15 @@
     <div class="section-head">
       <h2>Happening near you</h2>
       <span class="muted small" id="publicCount"></span>
+    </div>
+    <div class="search-row">
+      <label class="search-box"><span aria-hidden="true">🔎</span>
+        <input id="publicSearch" type="search" placeholder="Search plans, places, people…" autocomplete="off"></label>
+      <select id="publicSort" aria-label="Sort public plans">
+        <option value="soon">Soonest first</option>
+        <option value="near">Nearest first</option>
+      </select>
+      <button class="ghost" data-nav="discover" type="button">🃏 Swipe mode</button>
     </div>
     <div id="publicList" class="cards"></div>
     <p class="privacy-line">Your location never leaves your phone. Only the pin a creator chooses is saved. No ads, no tracking.</p>
@@ -121,6 +192,19 @@
       <label class="field"><span>Plan title *</span>
         <input name="title" required maxlength="120" placeholder="Sauna, run, coffee, board games…" autocomplete="off">
       </label>
+      <fieldset class="vis-field cat-field">
+        <legend>Category</legend>
+        <div class="cat-picker" id="catPicker" role="radiogroup" aria-label="Plan category"></div>
+      </fieldset>
+      <fieldset class="vis-field cat-field">
+        <legend>Cover art</legend>
+        <div class="cover-picker" id="coverPicker" role="radiogroup" aria-label="Plan cover art"></div>
+        <label class="field"><span>…or cover image URL / upload</span>
+          <input name="cover_url" maxlength="500" placeholder="https://… (optional)" autocomplete="off"></label>
+        <div class="row"><label class="ghost file-btn">📷 Upload cover photo
+          <input type="file" id="coverUpload" accept="image/*" hidden></label>
+          <span class="muted small" id="coverUploadState">Resized on your device, max 180 KB. Log in to upload.</span></div>
+      </fieldset>
       <div class="grid2">
         <label class="field"><span>When? *</span>
           <input name="starts_at" type="datetime-local" required>
@@ -226,10 +310,10 @@
 <footer>Plan Up · No ads, no tracking, no live location. Map © OpenStreetMap contributors.</footer>
 
 <nav class="bottom-nav" aria-label="Main">
-  <button data-nav="home" class="active" type="button"><span class="nav-ico">🗺️</span><span>Map</span></button>
-  <button data-nav="mine" type="button"><span class="nav-ico">🎟️</span><span>Plans</span></button>
+  <button data-nav="home" class="active" type="button"><span class="nav-ico">🌴</span><span>Home</span></button>
+  <button data-nav="discover" type="button"><span class="nav-ico">🃏</span><span>Swipe</span></button>
   <button data-nav="create" class="fab" type="button" aria-label="New plan"><span>＋</span></button>
-  <button data-nav="friends" type="button"><span class="nav-ico">👥</span><span>Friends</span></button>
+  <button data-nav="mine" type="button"><span class="nav-ico">🎟️</span><span>Plans</span></button>
   <button data-nav="auth" type="button"><span class="nav-ico">◉</span><span>Profile</span></button>
 </nav>
 
@@ -240,6 +324,7 @@
       <g fill="currentColor"><path d="M52 220c2-52 8-96 22-132l7 3c-12 38-16 80-15 129z"/><path d="M78 92C58 66 34 58 8 66c22-18 52-14 72 14z"/><path d="M82 90c-4-32 8-54 30-68-8 26-16 48-22 70z"/><path d="M84 92c18-26 44-34 70-26-24 16-48 24-68 30z"/>
       <path d="M540 220c-2-58-9-104-24-142l-7 3c13 40 17 86 16 139z"/><path d="M514 80c20-27 45-35 72-27-23-19-54-15-74 15z"/><path d="M510 78c4-33-9-56-31-70 8 27 17 50 23 72z"/><path d="M508 80c-19-27-45-35-72-27 25 17 49 25 70 31z"/></g>
     </svg>
+    <span class="mascot-slot push-mascot" data-mascot="84" aria-hidden="true"></span>
     <p class="eyebrow push-eyebrow">Welcome to Plan Up</p>
     <h2 id="jingleTitle">The little dots<br>have a song for you</h2>
     <button class="push-me" id="jinglePlay" type="button" aria-label="Push me to play the Plan Up welcome song">
@@ -276,6 +361,16 @@
 <!-- PUBLIC PROFILE -->
 <div id="profileOverlay" class="profile-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="pubProfileName">
   <div class="profile-card" id="profileCard"></div>
+</div>
+
+<!-- INSTALL SHEET (iOS instructions / fallback) -->
+<div id="installSheet" class="profile-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="installSheetTitle">
+  <div class="profile-card install-card">
+    <button class="profile-close" id="installSheetClose" type="button" aria-label="Close install instructions">✕</button>
+    <span class="mascot-slot" data-mascot="72" aria-hidden="true"></span>
+    <h2 id="installSheetTitle">Put Plan Up on your home screen</h2>
+    <div id="installSheetBody"></div>
+  </div>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

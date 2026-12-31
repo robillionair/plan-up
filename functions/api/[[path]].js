@@ -47,7 +47,7 @@ async function currentUser(request, env) {
   const m = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([a-f0-9]{64})`));
   if (!m) return null;
   const row = await env.DB.prepare(
-    `SELECT u.id,u.email,u.name,u.invite_code,u.bio,u.age,u.instagram,u.city,u.interests FROM sessions s JOIN users u ON u.id=s.user_id
+    `SELECT u.id,u.email,u.name,u.invite_code,u.bio,u.age,u.instagram,u.city,u.interests,u.avatar_preset,u.avatar_url FROM sessions s JOIN users u ON u.id=s.user_id
      WHERE s.token_hash=? AND s.expires_at > datetime('now')`
   ).bind(await sha256(m[1])).first();
   return row || null;
@@ -62,6 +62,7 @@ async function startSession(env, userId) {
 const profileFields = u => ({
   bio: u.bio || "", age: u.age ?? null, instagram: u.instagram || "",
   city: u.city || "", interests: u.interests || "",
+  avatar_preset: u.avatar_preset || "", avatar_url: u.avatar_url || "",
 });
 const publicUser = u => u && ({ id: u.id, email: u.email, name: u.name, invite_code: u.invite_code, ...profileFields(u) });
 // What other Plan Up users may see: no email, no invite code, optional
@@ -73,11 +74,38 @@ function cleanInstagram(v) {
   return /^[A-Za-z0-9](?:[A-Za-z0-9._]{0,28}[A-Za-z0-9])?$/.test(h) && !h.includes("..") ? h : null;
 }
 
+const CATEGORIES = ["sauna","sport","food","party","games","beach","music","outdoors","film","meetup","other"];
+const AVATAR_PRESETS = ["coral","violet","teal","lime","pink","blue","sunset","mint"];
+const COVER_PRESETS = ["sunset","neon","beach","sauna","party","forest","city","food","sport","games","music","film"];
+function cleanImageUrl(v) {
+  const u = clean(v, 500);
+  if (!u) return "";
+  if (/^api\/images\/[a-z0-9]{16}$/.test(u)) return u;
+  try { const x = new URL(u); return x.protocol === "https:" ? u : null; } catch { return null; }
+}
+const cleanCategory = v => CATEGORIES.includes(v) ? v : "";
+async function notify(env, userId, type, plan, title, body) {
+  if (!userId) return;
+  try { await env.DB.prepare(
+    "INSERT INTO notifications (user_id,type,plan_code,title,body) VALUES (?,?,?,?,?)")
+    .bind(userId, type, plan ? plan.code : "", title, body || "").run(); } catch {}
+}
+async function deleteImage(env, url, ownerId) {
+  const m = String(url || "").match(/^api\/images\/([a-z0-9]{16})$/);
+  if (!m) return;
+  const img = await env.DB.prepare("SELECT * FROM images WHERE id=?").bind(m[1]).first();
+  if (!img || (ownerId && img.owner_user_id !== ownerId)) return;
+  if (img.storage === "r2" && env.MEDIA) { try { await env.MEDIA.delete("img/" + img.id); } catch {} }
+  await env.DB.prepare("DELETE FROM image_chunks WHERE image_id=?").bind(img.id).run();
+  await env.DB.prepare("DELETE FROM images WHERE id=?").bind(img.id).run();
+}
 function planOut(p, counts) {
   return {
-    code: p.code, title: p.title, note: p.note, starts_at: p.starts_at, ends_at: p.ends_at,
+    code: p.code, title: p.title, note: p.note, category: p.category || "", starts_at: p.starts_at, ends_at: p.ends_at,
     place_name: p.place_name, lat: p.lat, lng: p.lng, creator_name: p.creator_name,
     visibility: p.visibility, capacity: p.capacity, status: p.status, creator_user_id: p.creator_user_id ?? null,
+    cover_preset: p.cover_preset || "", cover_url: p.cover_url || "",
+    creator_avatar_preset: p.creator_avatar_preset || "", creator_avatar_url: p.creator_avatar_url || "",
     recurring: p.recurring, series_id: p.series_id, is_demo: !!p.is_demo,
     counts: counts || undefined,
   };
@@ -138,7 +166,7 @@ export function splitSummary(plan, responses, expenses) {
 
 async function readBody(request) {
   const text = await request.text();
-  if (text.length > 16384) throw new Error("too large");
+  if (text.length > 300000) throw new Error("too large");
   return text ? JSON.parse(text) : {};
 }
 
@@ -188,13 +216,14 @@ export async function handle(request, env) {
   }
 
   // ---- me / friends ----
-  if (parts[0] === "me" && method === "GET") {
+  if (parts[0] === "me" && parts.length === 1 && method === "GET") {
     if (!user) return json({ user: null });
     const friends = (await env.DB.prepare(
-      `SELECT u.id,u.name,u.invite_code,u.bio,u.age,u.instagram,u.city,u.interests FROM friends f JOIN users u ON u.id=f.friend_id
+      `SELECT u.id,u.name,u.invite_code,u.bio,u.age,u.instagram,u.city,u.interests,u.avatar_preset,u.avatar_url FROM friends f JOIN users u ON u.id=f.friend_id
        WHERE f.user_id=? ORDER BY u.name`).bind(user.id).all()).results;
     const mine = (await env.DB.prepare(
-      `SELECT p.* FROM plans p WHERE p.creator_user_id=?
+      `SELECT p.*, cu.avatar_preset AS creator_avatar_preset, cu.avatar_url AS creator_avatar_url
+       FROM plans p LEFT JOIN users cu ON cu.id=p.creator_user_id WHERE p.creator_user_id=?
        OR p.id IN (SELECT plan_id FROM plan_invites WHERE user_id=?)
        OR p.id IN (SELECT plan_id FROM responses WHERE user_id=?)
        ORDER BY p.starts_at`).bind(user.id, user.id, user.id).all()).results;
@@ -202,7 +231,11 @@ export async function handle(request, env) {
       `SELECT jr.id,jr.name,jr.message,jr.created_at,p.code AS plan_code,p.title AS plan_title
        FROM join_requests jr JOIN plans p ON p.id=jr.plan_id
        WHERE p.creator_user_id=? AND jr.status='pending' ORDER BY jr.created_at`).bind(user.id).all()).results;
-    return json({ user: publicUser(user), friends, plans: mine.map(p => planOut(p)), pending_join_requests: pending });
+    let unread = 0;
+    try { unread = (await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NULL").bind(user.id).first()).n; } catch {}
+    return json({ user: publicUser(user), friends, plans: mine.map(p => planOut(p)),
+      pending_join_requests: pending, unread_notifications: unread });
   }
   if (parts[0] === "me" && parts[1] === "profile" && method === "PATCH") {
     if (!user) return err("Log in to edit your profile", 401);
@@ -226,8 +259,17 @@ export async function handle(request, env) {
     const city = body.city === undefined ? (user.city || "") : clean(body.city, 80);
     const interests = body.interests === undefined ? (user.interests || "")
       : clean(body.interests, 200).split(",").map(t => t.trim()).filter(Boolean).slice(0, 12).join(", ");
-    await env.DB.prepare("UPDATE users SET name=?,bio=?,age=?,instagram=?,city=?,interests=? WHERE id=?")
-      .bind(name, bio, age, instagram, city, interests, user.id).run();
+    const avatarPreset = body.avatar_preset === undefined ? (user.avatar_preset || "")
+      : (AVATAR_PRESETS.includes(body.avatar_preset) ? body.avatar_preset : "");
+    let avatarUrl = user.avatar_url || "";
+    if (body.avatar_url !== undefined) {
+      avatarUrl = cleanImageUrl(body.avatar_url);
+      if (avatarUrl === null) return err("Avatar image must be an https URL (or an uploaded Plan Up image)");
+    }
+    await env.DB.prepare("UPDATE users SET name=?,bio=?,age=?,instagram=?,city=?,interests=?,avatar_preset=?,avatar_url=? WHERE id=?")
+      .bind(name, bio, age, instagram, city, interests, avatarPreset, avatarUrl, user.id).run();
+    if (user.avatar_url && user.avatar_url !== avatarUrl)
+      await deleteImage(env, user.avatar_url, user.id);
     const u = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(user.id).first();
     return json({ user: publicUser(u) });
   }
@@ -239,6 +281,84 @@ export async function handle(request, env) {
     const joined = await env.DB.prepare(
       "SELECT COUNT(DISTINCT plan_id) AS n FROM responses WHERE user_id=? AND status='in'").bind(u.id).first();
     return json({ profile: { ...publicProfile(u), plans_hosted: hosted.n, plans_joined: joined.n } });
+  }
+  if (parts[0] === "me" && parts[1] === "notifications" && method === "GET") {
+    if (!user) return err("Log in to see notifications", 401);
+    const rows = (await env.DB.prepare(
+      "SELECT id,type,plan_code,title,body,read_at,created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC, id DESC LIMIT 50")
+      .bind(user.id).all()).results;
+    return json({ notifications: rows, unread: rows.filter(r => !r.read_at).length });
+  }
+  if (parts[0] === "me" && parts[1] === "notifications" && parts[2] === "read" && method === "POST") {
+    if (!user) return err("Log in to see notifications", 401);
+    if (Array.isArray(body.ids) && body.ids.length) {
+      for (const id of body.ids.slice(0, 100))
+        await env.DB.prepare("UPDATE notifications SET read_at=datetime('now') WHERE id=? AND user_id=?")
+          .bind(Number(id), user.id).run();
+    } else {
+      await env.DB.prepare("UPDATE notifications SET read_at=datetime('now') WHERE user_id=? AND read_at IS NULL")
+        .bind(user.id).run();
+    }
+    return json({ ok: true });
+  }
+  if (parts[0] === "me" && parts[1] === "dismissed" && parts[2] === "reset" && method === "POST") {
+    if (!user) return err("Log in first", 401);
+    await env.DB.prepare("DELETE FROM dismissed_plans WHERE user_id=?").bind(user.id).run();
+    return json({ ok: true });
+  }
+  if (parts[0] === "images" && parts.length === 1 && method === "POST") {
+    // Real upload, bounded: auth required, client pre-resizes; server enforces
+    // type (magic bytes) + <=180 KB decoded + per-user cap. Stored chunked in D1.
+    if (!user) return err("Log in to upload an image", 401);
+    const m = String(body.data_url || "").match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return err("Send a JPEG/PNG/WebP image (the app resizes it for you)");
+    const b64 = m[2];
+    const approxBytes = Math.floor(b64.length * 3 / 4);
+    if (approxBytes > 180 * 1024) return err("Image too large after resizing (max 180 KB)", 413);
+    let raw; try { raw = atob(b64); } catch { return err("Image data is corrupt"); }
+    const magic = [...raw.slice(0, 12)].map(c => c.charCodeAt(0));
+    const isJpeg = magic[0] === 0xff && magic[1] === 0xd8;
+    const isPng = magic[0] === 0x89 && magic[1] === 0x50 && magic[2] === 0x4e && magic[3] === 0x47;
+    const isWebp = raw.slice(0, 4) === "RIFF" && raw.slice(8, 12) === "WEBP";
+    if (!isJpeg && !isPng && !isWebp) return err("That file is not really a JPEG/PNG/WebP image");
+    const mime = isJpeg ? "image/jpeg" : isPng ? "image/png" : "image/webp";
+    const count = (await env.DB.prepare("SELECT COUNT(*) AS n FROM images WHERE owner_user_id=?")
+      .bind(user.id).first()).n;
+    if (count >= 40) return err("Upload limit reached for this account (40 images)", 429);
+    const id = randomCode(16);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    let storage = "d1";
+    if (env.MEDIA) { // R2 bucket binding (planup-media) once R2 is enabled
+      await env.MEDIA.put("img/" + id, bytes, { httpMetadata: { contentType: mime } });
+      storage = "r2";
+    }
+    await env.DB.prepare("INSERT INTO images (id,owner_user_id,mime,bytes,storage) VALUES (?,?,?,?,?)")
+      .bind(id, user.id, mime, raw.length, storage).run();
+    if (storage === "d1")
+      for (let i = 0, idx = 0; i < b64.length; i += 60000, idx++)
+        await env.DB.prepare("INSERT INTO image_chunks (image_id,idx,b64) VALUES (?,?,?)")
+          .bind(id, idx, b64.slice(i, i + 60000)).run();
+    return json({ ok: true, url: "api/images/" + id, bytes: raw.length, storage }, 201);
+  }
+  if (parts[0] === "images" && parts[1] && method === "GET") {
+    const img = await env.DB.prepare("SELECT * FROM images WHERE id=?").bind(parts[1]).first();
+    if (!img) return err("Image not found", 404);
+    if (img.storage === "r2" && env.MEDIA) {
+      const obj = await env.MEDIA.get("img/" + img.id);
+      if (!obj) return err("Image not found", 404);
+      return new Response(obj.body, { headers: { "content-type": img.mime,
+        "cache-control": "public, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff" } });
+    }
+    const rows = (await env.DB.prepare("SELECT b64 FROM image_chunks WHERE image_id=? ORDER BY idx")
+      .bind(parts[1]).all()).results;
+    const raw = atob(rows.map(r => r.b64).join(""));
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new Response(bytes, { headers: { "content-type": img.mime,
+      "cache-control": "public, max-age=31536000, immutable",
+      "content-length": String(bytes.length), "x-content-type-options": "nosniff" } });
   }
   if (parts[0] === "friends" && parts[1] === "add" && method === "POST") {
     if (!user) return err("Log in to add friends", 401);
@@ -279,10 +399,12 @@ export async function handle(request, env) {
       while (await getPlan(env, code)) code = randomCode(8);
       await env.DB.prepare(
         `INSERT INTO plans (code,title,note,starts_at,place_name,lat,lng,creator_name,creator_user_id,
-          creator_token_hash,visibility,capacity,recurring,series_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          creator_token_hash,visibility,capacity,recurring,series_id,category,cover_preset,cover_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .bind(code, title, clean(body.note, 1000), addOccurrence(startsDate.toISOString(), recurring, i),
           clean(body.place_name, 160), lat, lng, creator, user ? user.id : null, tokenHash,
-          visibility, capacity, recurring, seriesId).run();
+          visibility, capacity, recurring, seriesId, cleanCategory(body.category),
+          COVER_PRESETS.includes(body.cover_preset) ? body.cover_preset : "",
+          cleanImageUrl(body.cover_url) || "").run();
       created.push(await getPlan(env, code));
     }
     // Invite selected friends to the first occurrence (and series).
@@ -294,15 +416,38 @@ export async function handle(request, env) {
           .bind(p.id, Number(fid), user.id).run();
       }
     }
+    if (user) for (const p of created) {
+      p.creator_avatar_preset = user.avatar_preset || "";
+      p.creator_avatar_url = user.avatar_url || "";
+    }
     return json({ plan: planOut(created[0]), occurrences: created.map(p => planOut(p)), creator_token: creatorToken }, 201);
   }
   if (parts[0] === "plans" && parts[1] === "public" && method === "GET") {
     const rows = (await env.DB.prepare(
-      `SELECT p.*, (SELECT COUNT(*) FROM responses r WHERE r.plan_id=p.id AND r.status='in') AS in_n,
+      `SELECT p.*, cu.avatar_preset AS creator_avatar_preset, cu.avatar_url AS creator_avatar_url, (SELECT COUNT(*) FROM responses r WHERE r.plan_id=p.id AND r.status='in') AS in_n,
               (SELECT COUNT(*) FROM responses r WHERE r.plan_id=p.id AND r.status='maybe') AS maybe_n
-       FROM plans p WHERE p.visibility='public' AND p.status='active' AND p.starts_at >= datetime('now','-1 day')
+       FROM plans p LEFT JOIN users cu ON cu.id=p.creator_user_id WHERE p.visibility='public' AND p.status='active' AND p.starts_at >= datetime('now','-1 day')
        ORDER BY p.starts_at LIMIT 200`).all()).results;
     return json({ plans: rows.map(p => planOut(p, { in: p.in_n, maybe: p.maybe_n })) });
+  }
+  if (parts[0] === "plans" && parts[1] === "discover" && method === "GET") {
+    // Swipe deck: public, active, upcoming only. For logged-in users exclude
+    // own plans, dismissed (swiped left), already requested and already in.
+    let sql = `SELECT p.*, cu.avatar_preset AS creator_avatar_preset, cu.avatar_url AS creator_avatar_url, (SELECT COUNT(*) FROM responses r WHERE r.plan_id=p.id AND r.status='in') AS in_n,
+              (SELECT COUNT(*) FROM responses r WHERE r.plan_id=p.id AND r.status='maybe') AS maybe_n
+       FROM plans p LEFT JOIN users cu ON cu.id=p.creator_user_id WHERE p.visibility='public' AND p.status='active' AND p.starts_at >= datetime('now','-1 day')`;
+    const binds = [];
+    if (user) {
+      sql += ` AND (p.creator_user_id IS NULL OR p.creator_user_id != ?)
+        AND p.id NOT IN (SELECT plan_id FROM dismissed_plans WHERE user_id=?)
+        AND p.id NOT IN (SELECT plan_id FROM join_requests WHERE user_id=? AND status IN ('pending','approved'))
+        AND p.id NOT IN (SELECT plan_id FROM responses WHERE user_id=? AND status='in')`;
+      binds.push(user.id, user.id, user.id, user.id);
+    }
+    sql += " ORDER BY p.starts_at LIMIT 100";
+    const rows = (await env.DB.prepare(sql).bind(...binds).all()).results;
+    return json({ plans: rows.map(p => ({ ...planOut(p, { in: p.in_n, maybe: p.maybe_n }),
+      full: !!(p.capacity && p.in_n >= p.capacity) })) });
   }
   if (parts[0] === "plans" && parts[1] === "by-codes" && method === "POST") {
     const codes = Array.isArray(body.codes) ? body.codes.slice(0, 100).map(c => clean(c, 20)) : [];
@@ -321,9 +466,16 @@ export async function handle(request, env) {
 
     if (!action && method === "GET") {
       const responses = (await env.DB.prepare(
-        "SELECT name,status,bringing,user_id,created_at FROM responses WHERE plan_id=? ORDER BY created_at").bind(plan.id).all()).results;
+        `SELECT r.name,r.status,r.bringing,r.user_id,r.created_at,u.avatar_preset,u.avatar_url
+         FROM responses r LEFT JOIN users u ON u.id=r.user_id WHERE r.plan_id=? ORDER BY r.created_at`).bind(plan.id).all()).results;
       const comments = (await env.DB.prepare(
-        "SELECT id,name,body,user_id,created_at FROM comments WHERE plan_id=? ORDER BY created_at").bind(plan.id).all()).results;
+        `SELECT c.id,c.name,c.body,c.user_id,c.created_at,u.avatar_preset,u.avatar_url
+         FROM comments c LEFT JOIN users u ON u.id=c.user_id WHERE c.plan_id=? ORDER BY c.created_at`).bind(plan.id).all()).results;
+      if (plan.creator_user_id) {
+        const cu = await env.DB.prepare("SELECT avatar_preset,avatar_url FROM users WHERE id=?")
+          .bind(plan.creator_user_id).first();
+        if (cu) { plan.creator_avatar_preset = cu.avatar_preset; plan.creator_avatar_url = cu.avatar_url; }
+      }
       const expenses = (await env.DB.prepare(
         "SELECT id,payer_name,amount_cents,description,created_at FROM expenses WHERE plan_id=? ORDER BY created_at").bind(plan.id).all()).results;
       const nudges = (await env.DB.prepare(
@@ -351,7 +503,7 @@ export async function handle(request, env) {
       const status = ["in", "maybe", "out"].includes(body.status) ? body.status : null;
       if (!name) return err("Your name is required (no account needed)");
       if (!status) return err("Status must be in, maybe or out");
-      if (plan.visibility === "public" && status === "in" && !organizer && !invited && !plan.is_demo)
+      if (plan.visibility === "public" && status === "in" && !organizer && !invited && !plan.auto_accept)
         return err("This is a public plan — request to join and the organizer approves you", 403);
       if (status === "in" && plan.capacity) {
         const existing = await env.DB.prepare("SELECT status FROM responses WHERE plan_id=? AND name_key=?")
@@ -365,18 +517,69 @@ export async function handle(request, env) {
            bringing=excluded.bringing,user_id=COALESCE(excluded.user_id,responses.user_id),
            updated_at=datetime('now')`)
         .bind(plan.id, name, name.toLowerCase(), status, clean(body.bringing, 120), user ? user.id : null).run();
+      if (plan.creator_user_id && (!user || plan.creator_user_id !== user.id))
+        await notify(env, plan.creator_user_id, "response", plan,
+          name + " is " + status + " — " + plan.title, "");
       return json({ ok: true, name, status });
     }
-    if (action === "join-request" && method === "POST") {
+    if (action === "join-request" && !parts[3] && method === "POST") {
       if (plan.visibility !== "public") return err("Private plans are joined via the invite link");
       const name = user ? user.name : clean(body.name, 60);
       if (!name) return err("Your name is required (no account needed)");
+      if (plan.auto_accept) {
+        // Seeded/instant events: accepted immediately, lands in My plans.
+        if (plan.capacity && (await inCount(env, plan.id)) >= plan.capacity)
+          return err("This plan is full", 409);
+        await env.DB.prepare(
+          `INSERT INTO join_requests (plan_id,name,name_key,message,user_id,status) VALUES (?,?,?,?,?,'approved')
+           ON CONFLICT(plan_id,name_key) DO UPDATE SET status='approved'`)
+          .bind(plan.id, name, name.toLowerCase(), clean(body.message, 500), user ? user.id : null).run();
+        await env.DB.prepare(
+          `INSERT INTO responses (plan_id,name,name_key,status,user_id) VALUES (?,?,?,'in',?)
+           ON CONFLICT(plan_id,name_key) DO UPDATE SET status='in',user_id=COALESCE(excluded.user_id,responses.user_id)`)
+          .bind(plan.id, name, name.toLowerCase(), user ? user.id : null).run();
+        if (user) await env.DB.prepare("INSERT OR IGNORE INTO plan_invites (plan_id,user_id) VALUES (?,?)")
+          .bind(plan.id, user.id).run();
+        return json({ ok: true, status: "approved", accepted: true }, 201);
+      }
       await env.DB.prepare(
         `INSERT INTO join_requests (plan_id,name,name_key,message,user_id) VALUES (?,?,?,?,?)
          ON CONFLICT(plan_id,name_key) DO UPDATE SET message=excluded.message,
            status=CASE WHEN join_requests.status='approved' THEN 'approved' ELSE 'pending' END`)
         .bind(plan.id, name, name.toLowerCase(), clean(body.message, 500), user ? user.id : null).run();
+      if (plan.creator_user_id && (!user || plan.creator_user_id !== user.id))
+        await notify(env, plan.creator_user_id, "join_request", plan,
+          name + " wants to join " + plan.title, clean(body.message, 500));
       return json({ ok: true, status: "pending" }, 201);
+    }
+    if (action === "join-request" && parts[3] === "cancel" && method === "POST") {
+      // Undo a swipe-right: withdraw own pending request.
+      const name = user ? user.name : clean(body.name, 60);
+      if (!name) return err("Your name is required");
+      const jr = await env.DB.prepare(
+        "SELECT * FROM join_requests WHERE plan_id=? AND name_key=? AND status IN ('pending','approved')")
+        .bind(plan.id, name.toLowerCase()).first();
+      if (!jr) return err("No request to withdraw", 404);
+      if (jr.status === "approved" && !plan.auto_accept)
+        return err("Already accepted by the organizer — tap Out on the plan instead", 409);
+      if (jr.user_id && (!user || jr.user_id !== user.id)) return err("That request belongs to an account", 403);
+      await env.DB.prepare("DELETE FROM join_requests WHERE id=?").bind(jr.id).run();
+      if (jr.status === "approved") {
+        await env.DB.prepare("DELETE FROM responses WHERE plan_id=? AND name_key=?")
+          .bind(plan.id, name.toLowerCase()).run();
+        if (jr.user_id) await env.DB.prepare("DELETE FROM plan_invites WHERE plan_id=? AND user_id=?")
+          .bind(plan.id, jr.user_id).run();
+      }
+      return json({ ok: true, withdrawn: true });
+    }
+    if (action === "dismiss" && method === "POST") {
+      // Swipe left. Logged-in: persisted. Anonymous clients keep it locally.
+      if (!user) return json({ ok: true, persisted: false });
+      if (body.dismissed === false)
+        await env.DB.prepare("DELETE FROM dismissed_plans WHERE user_id=? AND plan_id=?").bind(user.id, plan.id).run();
+      else
+        await env.DB.prepare("INSERT OR IGNORE INTO dismissed_plans (user_id,plan_id) VALUES (?,?)").bind(user.id, plan.id).run();
+      return json({ ok: true, persisted: true, dismissed: body.dismissed !== false });
     }
     if (action === "join-requests" && parts[3] && parts[4] === "decision" && method === "POST") {
       if (!organizer) return err("Only the organizer can decide join requests", 403);
@@ -396,6 +599,9 @@ export async function handle(request, env) {
         if (jr.user_id) await env.DB.prepare("INSERT OR IGNORE INTO plan_invites (plan_id,user_id) VALUES (?,?)")
           .bind(plan.id, jr.user_id).run();
       }
+      if (jr.user_id) await notify(env, jr.user_id, "join_decision", plan,
+        decision === "approved" ? "You're in! " + plan.title : "Not this time — " + plan.title,
+        decision === "approved" ? "The organizer approved your request." : "The organizer declined your request.");
       return json({ ok: true, decision });
     }
     if (action === "comments" && method === "POST") {
@@ -405,6 +611,9 @@ export async function handle(request, env) {
       if (!text) return err("Comment is empty");
       const res = await env.DB.prepare("INSERT INTO comments (plan_id,name,body,user_id) VALUES (?,?,?,?)")
         .bind(plan.id, name, text, user ? user.id : null).run();
+      if (plan.creator_user_id && (!user || plan.creator_user_id !== user.id))
+        await notify(env, plan.creator_user_id, "comment", plan,
+          name + " commented on " + plan.title, text.slice(0, 200));
       return json({ ok: true, id: res.meta.last_row_id }, 201);
     }
     if (action === "expenses" && !parts[3] && method === "POST") {
@@ -438,8 +647,11 @@ export async function handle(request, env) {
         const ok = await env.DB.prepare("SELECT 1 AS x FROM friends WHERE user_id=? AND friend_id=?")
           .bind(user.id, Number(fid)).first();
         if (ok) {
-          await env.DB.prepare("INSERT OR IGNORE INTO plan_invites (plan_id,user_id,invited_by) VALUES (?,?,?)")
+          const ins = await env.DB.prepare("INSERT OR IGNORE INTO plan_invites (plan_id,user_id,invited_by) VALUES (?,?,?)")
             .bind(plan.id, Number(fid), user.id).run();
+          if (ins.meta && ins.meta.changes)
+            await notify(env, Number(fid), "invite", plan,
+              user.name + " invited you to " + plan.title, "");
           invitedCount++;
         }
       }
@@ -454,11 +666,15 @@ export async function handle(request, env) {
       const lng = body.lng === undefined ? plan.lng : (body.lng === null || body.lng === "" ? null : Number(body.lng));
       if ((lat === null) !== (lng === null)) return err("Map pin is invalid");
       await env.DB.prepare(
-        `UPDATE plans SET title=?,note=?,starts_at=?,place_name=?,lat=?,lng=?,visibility=?,capacity=? WHERE id=?`)
+        `UPDATE plans SET title=?,note=?,starts_at=?,place_name=?,lat=?,lng=?,visibility=?,capacity=?,category=?,cover_preset=?,cover_url=? WHERE id=?`)
         .bind(title, body.note === undefined ? plan.note : clean(body.note, 1000), starts.toISOString(),
           body.place_name === undefined ? plan.place_name : clean(body.place_name, 160), lat, lng,
           body.visibility === "public" ? "public" : body.visibility === "private" ? "private" : plan.visibility,
           body.capacity === undefined ? plan.capacity : (body.capacity ? Math.floor(Number(body.capacity)) : null),
+          body.category === undefined ? (plan.category || "") : cleanCategory(body.category),
+          body.cover_preset === undefined ? (plan.cover_preset || "")
+            : (COVER_PRESETS.includes(body.cover_preset) ? body.cover_preset : ""),
+          body.cover_url === undefined ? (plan.cover_url || "") : (cleanImageUrl(body.cover_url) || ""),
           plan.id).run();
       return json({ plan: planOut(await getPlan(env, plan.code)) });
     }

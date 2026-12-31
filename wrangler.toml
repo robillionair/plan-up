@@ -16,3 +16,12 @@ migrations_dir = "migrations"
 
 # No secrets required: accounts use PBKDF2-hashed passwords and hashed
 # session tokens stored in D1. Never put secrets in this file (public repo).
+
+# Photo uploads: D1 chunks today; R2-ready. Once R2 is enabled in the
+# Cloudflare Dashboard (needs a payment method on file, free tier
+# 10 GB-month / 1M writes / 10M reads, $0 egress), create bucket
+# "planup-media" and bind it to Worker "planup" as MEDIA (keep DB binding).
+# The API automatically stores new uploads in R2 when env.MEDIA exists.
+# [[r2_buckets]]
+# binding = "MEDIA"
+# bucket_name = "planup-media"

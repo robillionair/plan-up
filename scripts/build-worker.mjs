@@ -10,8 +10,14 @@ const assets = {
   "/index.html": [readFileSync("public/index.html", "utf8"), "text/html; charset=utf-8"],
   "/styles.css": [readFileSync("public/styles.css", "utf8"), "text/css; charset=utf-8"],
   "/js/app.js": [readFileSync("public/js/app.js", "utf8"), "text/javascript; charset=utf-8"],
+  "/manifest.webmanifest": [readFileSync("public/manifest.webmanifest", "utf8"), "application/manifest+json; charset=utf-8"],
+  "/sw.js": [readFileSync("public/sw.js", "utf8"), "text/javascript; charset=utf-8"],
+  "/favicon.svg": [readFileSync("public/favicon.svg", "utf8"), "image/svg+xml"],
 };
 const binaryAssets = {};
+for (const name of ["icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"]) {
+  binaryAssets["/icons/" + name] = [readFileSync("public/icons/" + name).toString("base64"), "image/png"];
+}
 if (existsSync("public/welcome.mp4")) {
   console.log("welcome.mp4 present, bytes", readFileSync("public/welcome.mp4").length,
     "— served from D1 static_assets in production, not embedded");
@@ -27,6 +33,7 @@ export default {
     let path = url.pathname;
     if (path === "/planup") return Response.redirect(url.origin + "/planup/", 308);
     if (path.startsWith("/planup/")) path = path.slice("/planup".length) || "/";
+    if (path.startsWith("/media/")) path = "/api/images/" + path.slice("/media/".length);
     if (path.startsWith("/api/")) {
       const rewritten = new Request(url.origin + path + url.search, request);
       try { return await handle(rewritten, env); }
