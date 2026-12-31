@@ -5,10 +5,57 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem("planup_" + k)) ?? d; } catch { return d; } },
   set(k, v) { localStorage.setItem("planup_" + k, JSON.stringify(v)); },
 };
+/* permanent per-device prefs: X means gone until Settings turns it back on */
+const showInstallPromptPref = () => store.get("show_install_prompt",
+  !store.get("install_dismissed", false) && !store.get("install_dismissed_at", 0));
+const showMascotTipsPref = () => store.get("show_mascot_tips", true);
+function settingsCardHTML() {
+  return `<div class="card settings-card"><h3>Settings</h3>
+    <label class="switch-line"><span><b>Show install prompt</b>
+      <small>Off = the install banner never comes back on this device.</small></span>
+      <input type="checkbox" id="setInstallPrompt" ${showInstallPromptPref() ? "checked" : ""}></label>
+    <label class="switch-line"><span><b>Show mascot tips</b>
+      <small>The little blob's instruction bubbles. Off = gone until you turn this back on.</small></span>
+      <input type="checkbox" id="setMascotTips" ${showMascotTipsPref() ? "checked" : ""}></label>
+    <div class="row">
+      <button class="ghost" type="button" data-nav="groups">👨‍👩‍👧 Groups</button>
+      <button class="ghost" type="button" data-nav="plangram">📸 PlanGram</button>
+      <button class="ghost" type="button" data-nav="mine">🗂 My plans</button>
+      <button class="ghost" type="button" data-nav="discover">♥ Join plans</button>
+    </div>
+  </div>`;
+}
+function wireSettingsCard() {
+  const ip = $("#setInstallPrompt"), mt = $("#setMascotTips");
+  if (ip) ip.onchange = async () => {
+    store.set("show_install_prompt", ip.checked);
+    if (ip.checked) {
+      store.set("install_dismissed", false); store.set("install_dismissed_at", 0);
+      if (!await refreshInstalledState()) {
+        document.querySelectorAll(".install-ui").forEach(el => {
+          if (el.id !== "installBanner") el.hidden = false;
+        });
+        maybeShowInstallBanner();
+      }
+      flash("Install prompt on.");
+    } else {
+      store.set("install_dismissed", true);
+      document.querySelectorAll(".install-ui").forEach(el => el.hidden = true);
+      flash("Install prompt off — it won't come back. Turn it on here anytime.");
+    }
+  };
+  if (mt) mt.onchange = () => {
+    store.set("show_mascot_tips", mt.checked);
+    if (!mt.checked) document.querySelectorAll(".mascot-tip").forEach(el => el.remove());
+    flash(mt.checked ? "Mascot tips on — the blob returns." : "Mascot tips off — blob silenced.");
+    if (mt.checked && currentView === "app") renderTip("mascotTip", "app");
+    if (mt.checked && currentView === "discover") renderTip("swipeTip", "discover");
+  };
+}
 let me = null, friends = [], pin = null, pickMap = null, pickMarker = null,
     publicMap = null, publicPlans = [], myPos = null, currentPlan = null, catFilter = "all";
 let myPlans = [], pendingReqs = [], unreadNotifs = 0, searchQuery = "", sortMode = "soon";
-let selectedCat = "", selectedCover = "", currentView = "home";
+let selectedCat = "", selectedSub = "", selectedCover = "", currentView = "home";
 
 /* theme: system by default, manual toggle persists */
 function effectiveTheme() {
@@ -33,6 +80,11 @@ paintThemeBtn();
 
 /* category art from title keywords (original, client-side only) */
 const CATS = [
+  ["dating", "date|blind date", "💘", "Dating", "linear-gradient(120deg,#db2777,#ff5a3c)"],
+  ["food-drink", "breakfast|brunch|lunch|dinner|coffee|beer|wine|cocktail", "🍽️", "Food & Drink", "linear-gradient(120deg,#f59e0b,#ff5a3c)"],
+  ["free-time", "sauna|cinema|concert|festival|bowling|karaoke|beach|picnic", "🎉", "Free Time", "linear-gradient(120deg,#7c3aed,#ff2e7e)"],
+  ["nightlife", "nightclub|bar|lounge|dancing", "🌙", "Nightlife", "linear-gradient(120deg,#1b1035,#db2777)"],
+  ["travel", "trip|travel|getaway|backpacking|hiking", "✈️", "Travel", "linear-gradient(120deg,#0891b2,#16a34a)"],
   ["sauna", "sauna|spa|bath", "🧖", "Sauna & spa", "linear-gradient(120deg,#ff8a3c,#ff2e7e)"],
   ["sport", "run|gym|sport|football|tennis|padel|climb|yoga|workout|bike|cycling|yoga|climb", "🏃", "Sport", "linear-gradient(120deg,#16a34a,#0d9488)"],
   ["food", "coffee|breakfast|brunch|lunch|dinner|food|restaurant|pizza|bbq|grill|cook|tapas|picnic", "☕", "Food & coffee", "linear-gradient(120deg,#f59e0b,#ff5a3c)"],
@@ -119,7 +171,7 @@ function planCard(p) {
     </div>
     <div class="card-body">
       <div><span class="badge ${p.visibility}">${esc(p.visibility)}</span>
-      <span class="badge">${esc(cat.label)}</span>
+      <span class="badge">${esc(cat.label)}${p.subcategory ? " · " + esc(subLabel(p.subcategory)) : ""}</span>
       ${p.status === "cancelled" ? ' <span class="badge cancelled">Cancelled</span>' : ""}</div>
       <h3>${esc(p.title)}</h3>
       <div class="card-meta">🕖 ${esc(fmtDate(p.starts_at))}${p.place_name ? `<br>📍 ${esc(p.place_name)}` : ""}
@@ -161,9 +213,10 @@ function show(view) {
   if (view === "home" && me) view = "app";       // logged in = app shell, not landing
   if (view === "landing") view = "home";          // explicit landing/map access
   currentView = view;
-  for (const v of ["home","app","discover","create","plan","mine","friends","auth"])
+  document.body.classList.toggle("swipe-mode", view === "discover");
+  for (const v of ["home","app","discover","create","plan","mine","friends","auth","calendar","groups","plangram","more"])
     $("#view-" + v).hidden = v !== view;
-  const navFor = { app: "home", home: "home", plan: "home", friends: "auth" }[view] || view;
+  const navFor = { app: "home", home: "home", plan: "home", discover: "home", create: "create", mine: "home", friends: "friends", auth: "auth", groups: "friends", plangram: "auth", more: "auth" }[view] || view;
   document.querySelectorAll(".bottom-nav [data-nav]").forEach(b =>
     b.classList.toggle("active", b.dataset.nav === navFor));
   if (view === "home") loadPublic();
@@ -173,6 +226,9 @@ function show(view) {
   if (view === "mine") loadMine();
   if (view === "friends") renderFriends();
   if (view === "auth") renderProfile();
+  if (view === "calendar") loadCalendar();
+  if (view === "groups") loadGroups();
+  if (view === "plangram") loadPlangram();
   window.scrollTo({ top: 0 });
 }
 document.addEventListener("click", e => {
@@ -293,6 +349,7 @@ async function refreshMe() {
     $("#inviteFriendsList").innerHTML = friends.map(f =>
       `<label><input type="checkbox" name="invite_friend" value="${f.id}"> ${esc(f.name)}</label>`).join("");
   } else box.hidden = true;
+  if (me) { try { myGroups = (await api("groups")).groups || []; paintGroupSelect(); } catch {} }
   const pendingFriend = store.get("pending_friend", "");
   if (me && pendingFriend) {
     store.set("pending_friend", "");
@@ -313,7 +370,8 @@ function profileSummaryLine(u) {
 }
 function renderProfile() {
   const box = $("#profileBox"), forms = $("#authForms");
-  if (!me) { box.innerHTML = ""; forms.hidden = false; $("#authTitle").textContent = "Your account"; return; }
+  if (!me) { box.innerHTML = settingsCardHTML(); wireSettingsCard();
+    forms.hidden = false; $("#authTitle").textContent = "Your account"; return; }
   forms.hidden = true; $("#authTitle").textContent = "Profile";
   const tags = (me.interests || "").split(",").map(t => t.trim()).filter(Boolean);
   box.innerHTML = `<div class="card"><div class="profile-hero">${avatar(me.name, "", me)}
@@ -360,9 +418,10 @@ function renderProfile() {
       <div class="row"><label class="ghost file-btn">📷 Upload profile photo
         <input type="file" id="avatarUpload" accept="image/*" hidden></label>
         <span class="muted small" id="avatarUploadState">Resized on your device to a small JPEG (max 180 KB).</span></div>
-      <div class="row"><button class="ghost" id="profInstall" type="button">📲 Install Plan Up app</button></div>
+      <div class="row"><button class="ghost install-ui" id="profInstall" type="button">📲 Install Plan Up app</button></div>
       <button class="primary big" type="submit">Save profile</button>
-    </form></div>`;
+    </form></div>` + settingsCardHTML();
+  wireSettingsCard();
   let chosenPreset = me.avatar_preset || "";
   document.querySelectorAll("#avatarPresets .preset-pick").forEach(b => b.onclick = () => {
     chosenPreset = b.dataset.preset;
@@ -677,6 +736,20 @@ document.addEventListener("keydown", e => {
 window.__planupShowJingle = showJingle; /* preview/testing hook */
 
 /* ---------- create ---------- */
+const durRange = $("#durationRange");
+if (durRange) durRange.oninput = () => $("#durationOut").textContent =
+  (Number(durRange.value) % 1 ? Number(durRange.value).toFixed(1) : durRange.value) + "h";
+const capRange = $("#capacityRange"), capInput = $("#capacityInput");
+if (capRange && capInput) {
+  capRange.oninput = () => {
+    capInput.value = Number(capRange.value) ? capRange.value : "";
+    $("#capacityOut").textContent = Number(capRange.value) ? "max " + capRange.value : "no limit";
+  };
+  capInput.oninput = () => {
+    capRange.value = Math.min(60, Number(capInput.value) || 0);
+    $("#capacityOut").textContent = capInput.value ? "max " + capInput.value : "no limit";
+  };
+}
 $("#createForm").onsubmit = async e => {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -684,10 +757,12 @@ $("#createForm").onsubmit = async e => {
     title: f.get("title"), starts_at: new Date(f.get("starts_at")).toISOString(),
     recurring: f.get("recurring"), place_name: f.get("place_name"), note: f.get("note"),
     creator_name: me ? me.name : f.get("creator_name"), capacity: f.get("capacity") || null,
-    visibility: f.get("visibility"), category: selectedCat, cover_preset: selectedCover,
+    visibility: f.get("visibility"), category: selectedCat, subcategory: selectedSub, cover_preset: selectedCover,
     cover_url: f.get("cover_url") || "",
     lat: pin?.lat ?? null, lng: pin?.lng ?? null,
     invite_friend_ids: [...document.querySelectorAll('[name="invite_friend"]:checked')].map(x => Number(x.value)),
+    duration_hours: Number(f.get("duration_hours")) || 2,
+    group_id: f.get("group_id") ? Number(f.get("group_id")) : null,
   };
   try {
     const r = await api("plans", { method: "POST", body: JSON.stringify(payload) });
@@ -734,8 +809,17 @@ function renderPlan(code, d) {
   const myName = me ? me.name : store.get("name", "");
   const mine = d.responses.find(r => r.name.toLowerCase() === myName.toLowerCase());
   const byStatus = s => d.responses.filter(r => r.status === s);
+  const friendBtn = uid => {
+    if (!me || !uid || uid === v.my_id) return "";
+    if ((v.friend_ids || []).includes(uid)) return `<span class="badge friend-badge">Friends ✓</span>`;
+    if ((v.friend_request_out || []).includes(uid))
+      return `<button class="ghost friend-btn" type="button" disabled>Request sent</button>`;
+    if ((v.friend_request_in || []).includes(uid))
+      return `<button class="primary friend-btn" type="button" data-nav="friends">Answer request</button>`;
+    return `<button class="ghost friend-btn" type="button" data-add-friend="${uid}">＋ Add friend</button>`;
+  };
   const people = s => byStatus(s).length ? `<div class="people">${byStatus(s).map(r =>
-    `<div class="person"><span class="who">${avatar(r.name, "", r)}<span>${personLink(r.name, r.user_id)}${r.bringing ? `<br><span class="muted small">bringing: ${esc(r.bringing)}</span>` : ""}</span></span></div>`).join("")}</div>`
+    `<div class="person"><span class="who">${avatar(r.name, "", r)}<span>${personLink(r.name, r.user_id)}${r.bringing ? `<br><span class="muted small">bringing: ${esc(r.bringing)}</span>` : ""}${r.checked_in_at ? `<br><span class="small">✅ was there</span>` : ""}</span></span>${friendBtn(r.user_id)}</div>`).join("")}</div>`
     : `<p class="muted small">Nobody yet — be the first.</p>`;
   const url = planUrl(code);
   const euros = c => (c / 100).toFixed(2) + " €";
@@ -751,11 +835,11 @@ function renderPlan(code, d) {
         ${p.status === "cancelled" ? ' <span class="badge cancelled">Cancelled</span>' : ""}
         ${p.recurring !== "none" ? ` <span class="badge">Repeats ${esc(p.recurring)}</span>` : ""}</div>
       <h2>${esc(p.title)}</h2>
-      <div class="when">🕖 ${esc(fmtDate(p.starts_at))}${p.place_name ? " · 📍 " + esc(p.place_name) : ""}</div>
+      <div class="when">🕖 ${esc(fmtDate(p.starts_at))}${p.duration_hours ? " · +" + p.duration_hours + "h" : ""}${p.place_name ? " · 📍 " + esc(p.place_name) : ""}</div>
     </div>
     <div class="plan-main">
     <p style="margin-top:0"><span class="avatars">${avatar(p.creator_name, "", { avatar_url: p.creator_avatar_url, avatar_preset: p.creator_avatar_preset })}</span>
-      ${personLink(p.creator_name, p.creator_user_id)} is organizing${p.capacity ? ` · ${p.counts.in}/${p.capacity} spots taken` : ""}</p>
+      ${personLink(p.creator_name, p.creator_user_id)} is organizing ${friendBtn(p.creator_user_id)}${p.capacity ? ` · ${p.counts.in}/${p.capacity} spots taken` : ""}</p>
     ${p.note ? `<p>${esc(p.note)}</p>` : ""}
     ${p.lat != null ? `<div id="planMap" class="map small"></div>
       <p class="small"><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lng}#map=16/${p.lat}/${p.lng}">Open in maps / directions</a></p>` : ""}
@@ -804,6 +888,8 @@ function renderPlan(code, d) {
       <span><button class="primary" data-decision="approved" data-jr="${j.id}" type="button">Approve</button>
       <button class="ghost" data-decision="declined" data-jr="${j.id}" type="button">Decline</button></span></div>`).join("")
       : `<p class="muted">No pending join requests.</p>`}
+    ${d.invites?.length ? `<h3>Invited — who saw it</h3>` + d.invites.map(i =>
+      `<div class="person"><span>${esc(i.name)}</span><span class="muted small">${i.seen_at ? "👀 seen " + esc(fmtDate(i.seen_at)) : "not seen yet"}</span></div>`).join("") : ""}
     ${me && friends.length ? `<h3>Invite friends</h3><div class="checks">${friends.map(f =>
       `<label><input type="checkbox" name="plan_invite" value="${f.id}"> ${esc(f.name)}</label>`).join("")}</div>
       <div class="row"><button class="primary" id="inviteBtn" type="button">Invite selected</button></div>` : ""}
@@ -823,6 +909,13 @@ function renderPlan(code, d) {
       ${p.series_id ? `<button class="danger" id="cancelFutureBtn" type="button">Cancel this &amp; future repeats</button>` : ""}
     </div>
   </div>` : ""}
+
+  <div class="row"><button class="ghost" id="reportPlan" type="button">🚩 Report plan</button>
+  ${p.creator_user_id && me && p.creator_user_id !== me.id ?
+    `<button class="ghost" id="blockOrganizer" type="button">🚫 Block organizer</button>` : ""}</div>
+  <div class="card" id="planChatCard"></div>
+  <div class="card" id="planLocCard"></div>
+  <div class="card" id="planGramCard"></div>
 
   <div class="card">
     <h2>Comments</h2>
@@ -948,6 +1041,8 @@ function renderPlan(code, d) {
         { method: "POST", headers: creatorHeaders(code), body: "{}" });
       openPlan(code);
     } catch (e) { flash(e.message, true); } });
+
+  initPlanV5(code, d);
 }
 
 /* ---------- mine & friends ---------- */
@@ -965,10 +1060,20 @@ async function loadMine() {
     }
   } catch (e) { flash(e.message, true); }
   plans.sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
-  $("#mineList").innerHTML = plans.length ? plans.map(planCard).join("")
+  let recentHtml = "";
+  if (me) {
+    try {
+      const rec = await api("me/recent");
+      if (rec.recent.length) recentHtml = `<div class="section-head" style="grid-column:1/-1">
+        <h2>Recent — last 7 days</h2><button class="ghost small-btn" data-nav="plangram" type="button">PlanGram 📸</button></div>` +
+        rec.recent.map(p => `<div class="recent-wrap">${planCard(p)}
+          <div class="recent-meta">👀 ${p.seen}/${p.invited} saw it · ✅ ${p.came} were there · ❤️ ${p.likes}</div></div>`).join("");
+    } catch {}
+  }
+  $("#mineList").innerHTML = recentHtml + (plans.length ? plans.map(planCard).join("")
     : `<div class="empty"><span class="big-emoji">🎟️</span><b>No plans yet</b>
        Your lineup is empty. Create one — it takes under 30 seconds, then send the link.
-       <br><br><button class="primary" type="button" onclick="document.querySelector('.bottom-nav .fab').click()">＋ New plan</button></div>`;
+       <br><br><button class="primary" type="button" onclick="document.querySelector('.bottom-nav .fab').click()">＋ New plan</button></div>`);
 }
 function renderFriends() {
   const box = $("#friendsBox");
@@ -986,11 +1091,13 @@ function renderFriends() {
       <button class="primary" id="copyInvite" type="button">Copy invite link</button></div>
     <label class="field"><span>Add a friend by code</span><input id="friendCode" maxlength="20" placeholder="e.g. ABCD2345" style="text-transform:uppercase"></label>
     <button class="primary" id="addFriend" type="button">Add friend</button>
+    <div id="friendRequests"><p class="muted small">Loading friend requests…</p></div>
     <h3>Your friends (${friends.length})</h3>
     ${friends.length ? `<div class="people">${friends.map(f =>
       `<div class="person"><span class="who">${avatar(f.name, "", f)}<span>${personLink(f.name, f.id)}${profileSummaryLine(f) ? `<br><span class="muted small">${esc(profileSummaryLine(f))}</span>` : ""}</span></span><span class="muted">${esc(f.invite_code)}</span></div>`).join("")}</div>`
       : `<p class="muted">No friends yet. Send your invite link.</p>`}
   </div>`;
+  loadFriendRequests();
   $("#copyInvite").onclick = async () => { await navigator.clipboard.writeText(inviteUrl); flash("Invite link copied."); };
   $("#addFriend").onclick = async () => {
     try {
@@ -1023,6 +1130,7 @@ const TIPS = {
 };
 function renderTip(elId, key) {
   const el = document.getElementById(elId); if (!el) return;
+  if (!showMascotTipsPref()) { el.innerHTML = ""; return; }
   const dismissed = store.get("tips_dismissed", []);
   if (dismissed.includes(key) || !TIPS[key]) { el.innerHTML = ""; return; }
   el.innerHTML = `<div class="mascot-tip"><span class="mascot-slot" data-mascot="54"></span>
@@ -1030,40 +1138,85 @@ function renderTip(elId, key) {
     <button class="tip-x" type="button" aria-label="Dismiss tip">✕</button></div></div>`;
   paintMascots();
   el.querySelector(".tip-x").onclick = () => {
-    store.set("tips_dismissed", [...dismissed, key]); el.innerHTML = "";
+    // X = mascot tips gone permanently, until Settings turns them back on.
+    store.set("show_mascot_tips", false);
+    store.set("tips_dismissed", [...new Set([...dismissed, key])]);
+    document.querySelectorAll(".mascot-tip").forEach(x => x.remove());
+    flash("Mascot tips off. Turn them back on in Profile → Settings.");
   };
 }
 
 /* ---- logged-in app home ---- */
+let planVisFilter = "private";
+function activeCard(p) {
+  const c = coverOf(p), cat = catOfPlan(p);
+  const noResp = Math.max(0, (p.capacity || 0) - (p.counts?.in || 0) - (p.counts?.maybe || 0) - (p.counts?.out || 0));
+  return `<article class="active-card">
+    <div class="active-meta">
+      <span>${p.group_name ? "Group · " + esc(p.group_name) : esc(cat.label)}${p.subcategory ? " · " + esc(subLabel(p.subcategory)) : ""}</span>
+      <span class="badge ${p.visibility}">${esc(p.visibility)}</span></div>
+    <a class="active-title" href="?p=${esc(p.code)}">${esc(p.title)}</a>
+    <div class="muted small">Planned by ${esc(p.creator_name)} · Starts ${esc(fmtDate(p.starts_at))}${p.place_name ? " · 📍 " + esc(p.place_name) : ""}</div>
+    <div class="active-photo" style="background:${c.grad}">
+      ${p.cover_url ? `<img src="${esc(imgSrc(p.cover_url))}" alt="">` : `<span>${c.emoji}</span>`}
+    </div>
+    <div class="active-counts">
+      <span>Max <b>${p.capacity || "∞"}</b></span><span>Going <b>${p.counts?.in || 0}</b></span>
+      <span>Maybe <b>${p.counts?.maybe || 0}</b></span><span>Can't <b>${p.counts?.out || 0}</b></span>
+      <span>No response <b>${p.capacity ? noResp : "—"}</b></span></div>
+    <button type="button" class="chat-preview" data-open-chat="${esc(p.code)}">
+      💬 ${p.last_chat ? esc(p.last_chat_name + ": " + p.last_chat) : "Chat here…"}</button>
+  </article>`;
+}
 async function renderApp() {
   if (!me) { show("landing"); return; }
-  const h = new Date().getHours();
-  $("#appGreeting").textContent = (h < 5 ? "Still up, " : h < 12 ? "Morning, " :
-    h < 18 ? "Hey, " : "Evening, ") + me.name.split(" ")[0] + " 🌴";
-  $("#appDate").textContent = new Date().toLocaleDateString(undefined,
-    { weekday: "long", day: "numeric", month: "long" });
   paintMascots(); renderTip("mascotTip", "app");
-  const upcoming = myPlans.filter(p => p.status === "active" &&
-    new Date(p.starts_at) > new Date(Date.now() - 864e5))
+  const now = Date.now();
+  const active = myPlans.filter(p => p.status === "active" &&
+    new Date(p.ends_at || p.starts_at) > new Date(now - 3600e3) &&
+    p.visibility === planVisFilter)
     .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
-  $("#appSub").textContent = upcoming.length
-    ? upcoming.length + (upcoming.length === 1 ? " plan" : " plans") + " coming up. Don't fuck up your night."
-    : "Nothing booked yet. The dots are getting nervous — swipe something.";
-  $("#appStats").innerHTML = `
-    <div class="stat"><b>${upcoming.length}</b><span>Upcoming</span></div>
-    <div class="stat"><b>${pendingReqs.length}</b><span>Join requests</span></div>
-    <div class="stat"><b>${friends.length}</b><span>Friends</span></div>`;
-  $("#appNext").innerHTML = upcoming.length ? upcoming.slice(0, 4).map(planCard).join("")
-    : `<div class="empty"><span class="mascot-slot" data-mascot="64"></span><b>No plans yet</b>
-       Swipe public plans or make your own — under 30 seconds.
-       <br><br><button class="primary" type="button" data-nav="discover">🃏 Swipe plans</button>
-       <button class="ghost" type="button" data-nav="create">＋ New plan</button></div>`;
-  paintMascots();
+  const upcomingAll = myPlans.filter(p => p.status === "active" && new Date(p.starts_at) > new Date(now));
+  $("#appSub").textContent = upcomingAll.length
+    ? upcomingAll.length + " upcoming · next: " + upcomingAll[0].title + " " + fmtDate(upcomingAll[0].starts_at)
+    : "No upcoming plans — tap New Activity +";
+  $("#appNext").innerHTML =
+    `<div class="vis-seg" role="tablist">
+       <button type="button" data-vis="private" class="${planVisFilter === "private" ? "active priv" : ""}">PRIVATE</button>
+       <button type="button" data-vis="public" class="${planVisFilter === "public" ? "active pub" : ""}">PUBLIC</button>
+     </div>` +
+    (active.length ? active.map(activeCard).join("")
+      : `<div class="empty"><b>No ${planVisFilter} plans yet</b><br>
+         <button class="primary" type="button" data-nav="create">＋ New Activity</button>
+         <button class="ghost" type="button" data-nav="discover">Join a plan</button></div>`);
+  document.querySelectorAll("[data-vis]").forEach(b => b.onclick = () => {
+    planVisFilter = b.dataset.vis; renderApp();
+  });
+  document.querySelectorAll("[data-open-chat]").forEach(b => b.onclick = async () => {
+    await openPlan(b.dataset.openChat);
+    setTimeout(() => $("#planChatCard")?.scrollIntoView({ behavior: "smooth" }), 350);
+  });
+  // Recent: finished last 7 days, + restarts same plan editable
+  try {
+    const rec = await api("me/recent");
+    $("#appRecent").innerHTML = rec.recent.length ? rec.recent.map(p =>
+      `<div class="recent-row"><a href="?p=${esc(p.code)}"><b>${esc(p.title)}</b>
+       <span class="muted small">${esc(fmtDate(p.starts_at))} · ${p.came} came</span></a>
+       <button type="button" class="restart-btn" data-restart="${esc(p.code)}"
+         aria-label="Plan this again">＋</button></div>`).join("")
+      : `<p class="muted center">Finished plans land here for 7 days. Tap ＋ to plan it again.</p>`;
+    document.querySelectorAll("[data-restart]").forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const r = await api(`plans/${b.dataset.restart}/repeat`, { method: "POST", body: "{}" });
+        flash("Planned again — edit anything you like.");
+        location.search = "?p=" + r.plan.code;
+      } catch (e) { b.disabled = false; flash(e.message, true); }
+    });
+  } catch { $("#appRecent").innerHTML = ""; }
   loadNotifications();
-  if (!publicPlans.length) loadPublic();
-  else $("#appPublic").innerHTML = publicPlans.slice(0, 6).map(planCard).join("");
 }
-const NOTIF_ICONS = { join_request: "🙋", join_decision: "🎉", comment: "💬", invite: "💌", response: "✅" };
+const NOTIF_ICONS = { join_request: "🙋", join_decision: "🎉", comment: "💬", invite: "💌", response: "✅", friend_request: "👋", group: "👥", poll: "🗳️" };
 async function loadNotifications() {
   const box = $("#appNotifs"); if (!box || !me) return;
   try {
@@ -1096,6 +1249,12 @@ async function loadDiscover() {
     const dismissed = new Set(store.get("dismissed", []));
     const requested = new Set(store.get("requested", []));
     deck = data.plans.filter(p => !dismissed.has(p.code) && !requested.has(p.code));
+    if (joinCatFilter !== "all") {
+      const legacy = { "food-drink": ["food"], "free-time": ["sauna","games","beach","music","film","outdoors"],
+        "nightlife": ["party"], "dating": [], "travel": ["outdoors"], "sport": ["sport"], "other": ["other","meetup"] };
+      deck = deck.filter(p => p.category === joinCatFilter ||
+        (legacy[joinCatFilter] || []).includes(p.category));
+    }
     if (myPos) deck.sort((a, b) =>
       (a.lat == null ? 1e9 : distKm(myPos, a)) - (b.lat == null ? 1e9 : distKm(myPos, b)));
     swipeHistory = [];
@@ -1110,7 +1269,7 @@ function swipeCardHTML(p, behind) {
     <div class="swipe-art" style="background:${c.grad}">
       ${p.cover_url ? `<img class="cover-img" src="${esc(imgSrc(p.cover_url))}" alt="">` : ""}
       <span class="cat-emoji" aria-hidden="true">${c.emoji}</span>${dateBadge(p.starts_at)}
-      <div><span class="badge">${esc(cat.label)}</span>
+      <div><span class="badge">${esc(cat.label)}${p.subcategory ? " · " + esc(subLabel(p.subcategory)) : ""}</span>
       ${p.full ? ' <span class="badge cancelled">Full</span>' : ""}</div>
       <h3>${esc(p.title)}</h3>
     </div>
@@ -1150,28 +1309,50 @@ function renderDeck() {
   deckEl.innerHTML = (deck[1] ? swipeCardHTML(deck[1], true) : "") + swipeCardHTML(deck[0], false);
   attachSwipe(deckEl.querySelector(".swipe-card:not(.behind)"));
 }
+const buzz = pattern => { try { navigator.vibrate && navigator.vibrate(pattern); } catch {} };
 function attachSwipe(card) {
   if (!card) return;
-  let startX = 0, dx = 0, dragging = false;
+  let startX = 0, startY = 0, dx = 0, dy = 0, dragging = false, lastX = 0, lastT = 0, vx = 0, crossed = 0, raf = 0;
+  const paint = () => {
+    raf = 0;
+    card.style.transform = `translate3d(${dx}px,${dy * 0.35}px,0) rotate(${dx / 16}deg)`;
+    card.querySelector(".stamp.yes").style.opacity = Math.min(1, Math.max(0, dx / 80));
+    card.querySelector(".stamp.no").style.opacity = Math.min(1, Math.max(0, -dx / 80));
+    const zone = dx > 90 ? 1 : dx < -90 ? -1 : 0;
+    if (zone && zone !== crossed) buzz(12); // haptic tick at decision threshold
+    crossed = zone;
+  };
+  // Drag starts ANYWHERE on the card — art, title, text, badges, image,
+  // even links. Real taps still click; a drag past a few px suppresses it.
+  card.addEventListener("click", e => {
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
   card.addEventListener("pointerdown", e => {
-    if (e.target.closest("button,a")) return;
-    dragging = true; startX = e.clientX; dx = 0;
-    card.setPointerCapture(e.pointerId);
+    dragging = true; startX = lastX = e.clientX; startY = e.clientY; dx = dy = vx = crossed = 0;
+    lastT = performance.now();
+    card.style.transition = "none";
+    try { card.setPointerCapture(e.pointerId); } catch {}
   });
   card.addEventListener("pointermove", e => {
     if (!dragging) return;
-    dx = e.clientX - startX;
-    card.style.transform = `translateX(${dx}px) rotate(${dx / 18}deg)`;
-    card.querySelector(".stamp.yes").style.opacity = Math.min(1, Math.max(0, dx / 90));
-    card.querySelector(".stamp.no").style.opacity = Math.min(1, Math.max(0, -dx / 90));
+    const now = performance.now();
+    if (now > lastT) vx = 0.7 * vx + 0.3 * ((e.clientX - lastX) / (now - lastT));
+    lastX = e.clientX; lastT = now;
+    dx = e.clientX - startX; dy = e.clientY - startY;
+    if (!raf) raf = requestAnimationFrame(paint);
   });
   const end = () => {
     if (!dragging) return; dragging = false;
-    if (dx > 90) doSwipe("right");
-    else if (dx < -90) doSwipe("left");
-    else { card.style.transition = "transform .25s"; card.style.transform = "";
+    if (raf) cancelAnimationFrame(raf);
+    const flick = Math.abs(vx) > 0.55 && Math.abs(dx) > 28;
+    if (dx > 90 || (flick && vx > 0)) { buzz([18, 30, 24]); doSwipe("right"); }
+    else if (dx < -90 || (flick && vx < 0)) { buzz(18); doSwipe("left"); }
+    else { // spring back with overshoot
+      card.style.transition = "transform .45s cubic-bezier(.2,1.6,.35,1)";
+      card.style.transform = "";
       card.querySelectorAll(".stamp").forEach(s => s.style.opacity = 0);
-      setTimeout(() => card.style.transition = "", 260); }
+      setTimeout(() => card.style.transition = "", 470);
+    }
   };
   card.addEventListener("pointerup", end);
   card.addEventListener("pointercancel", end);
@@ -1237,8 +1418,8 @@ async function undoSwipe() {
   swipeBusy = false;
   renderDeck();
 }
-$("#swipeYes").onclick = () => doSwipe("right");
-$("#swipeNo").onclick = () => doSwipe("left");
+$("#swipeYes").onclick = () => { buzz([18, 30, 24]); doSwipe("right"); };
+$("#swipeNo").onclick = () => { buzz(18); doSwipe("left"); };
 $("#swipeUndo").onclick = undoSwipe;
 document.addEventListener("keydown", e => {
   if (currentView !== "discover") return;
@@ -1248,6 +1429,7 @@ document.addEventListener("keydown", e => {
 
 /* full-screen match moment (original Plan Up design) */
 function showAccepted(p) {
+  buzz([25, 40, 25, 40, 60]);
   let ov = $("#acceptedOverlay");
   if (!ov) {
     ov = document.createElement("div");
@@ -1357,22 +1539,48 @@ if (sortSel) sortSel.onchange = () => {
 
 /* ---- PWA install ---- */
 let deferredInstall = null;
-const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches ||
+  matchMedia("(display-mode: fullscreen)").matches ||
+  matchMedia("(display-mode: minimal-ui)").matches || navigator.standalone === true;
+function hideInstallUI() {
+  document.querySelectorAll(".install-ui").forEach(el => el.hidden = true);
+  const sheet = $("#installSheet"); if (sheet) sheet.hidden = true;
+  document.documentElement.classList.add("installed-app");
+}
+async function refreshInstalledState() {
+  // Installed = running standalone, previously confirmed appinstalled on this
+  // device, or the browser reports our related app as installed.
+  if (isStandalone() || store.get("app_installed", false)) { hideInstallUI(); return true; }
+  if (!showInstallPromptPref())
+    document.querySelectorAll(".install-ui").forEach(el => el.hidden = true);
+  try {
+    if (navigator.getInstalledRelatedApps) {
+      const apps = await navigator.getInstalledRelatedApps();
+      if (apps && apps.length) { store.set("app_installed", true); hideInstallUI(); return true; }
+    }
+  } catch {}
+  return false;
+}
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-window.addEventListener("beforeinstallprompt", e => {
-  e.preventDefault(); deferredInstall = e; maybeShowInstallBanner();
+window.addEventListener("beforeinstallprompt", async e => {
+  e.preventDefault();
+  if (await refreshInstalledState()) return; // never prompt inside/after install
+  deferredInstall = e; maybeShowInstallBanner();
 });
+matchMedia("(display-mode: standalone)").addEventListener?.("change", refreshInstalledState);
 window.addEventListener("appinstalled", () => {
-  deferredInstall = null; $("#installBanner").hidden = true;
+  deferredInstall = null;
+  store.set("app_installed", true);
+  hideInstallUI();
   flash("Plan Up installed. See you on the home screen 🌴");
 });
 function installDismissedRecently() {
-  const t = store.get("install_dismissed_at", 0);
-  return t && Date.now() - t < 14 * 864e5;
+  // Permanent: once X'd (or toggled off in Settings) it never reappears.
+  return !showInstallPromptPref();
 }
-function maybeShowInstallBanner() {
-  if (isStandalone() || installDismissedRecently()) return;
+async function maybeShowInstallBanner() {
+  if (await refreshInstalledState() || installDismissedRecently()) return;
   if (!deferredInstall && !isIOS()) return;
   $("#installSub").textContent = isIOS()
     ? "iPhone: Share → Add to Home Screen. Full screen, one tap."
@@ -1380,11 +1588,11 @@ function maybeShowInstallBanner() {
   $("#installBanner").hidden = false; paintMascots();
 }
 async function startInstall() {
-  if (isStandalone()) { flash("Plan Up is already installed on this device 🌴"); return; }
+  if (await refreshInstalledState()) { flash("Plan Up is already installed on this device 🌴"); return; }
   if (deferredInstall) {
     deferredInstall.prompt();
     const choice = await deferredInstall.userChoice.catch(() => null);
-    if (choice && choice.outcome === "accepted") $("#installBanner").hidden = true;
+    if (choice && choice.outcome === "accepted") { store.set("app_installed", true); hideInstallUI(); }
     deferredInstall = null;
     return;
   }
@@ -1406,14 +1614,17 @@ async function startInstall() {
 }
 $("#installGo").onclick = startInstall;
 $("#installDismiss").onclick = () => {
-  store.set("install_dismissed_at", Date.now());
-  $("#installBanner").hidden = true;
+  store.set("show_install_prompt", false);
+  store.set("install_dismissed", true);
+  document.querySelectorAll(".install-ui").forEach(el => el.hidden = true);
+  flash("Install prompt off — it won't come back. Re-enable in Profile → Settings.");
 };
 $("#installSheetClose").onclick = () => $("#installSheet").hidden = true;
 $("#installSheet").addEventListener("click", e => {
   if (e.target.id === "installSheet") e.currentTarget.hidden = true;
 });
 const qaInstall = $("#qaInstall"); if (qaInstall) qaInstall.onclick = startInstall;
+refreshInstalledState();
 setTimeout(maybeShowInstallBanner, 2500); // iOS path (no prompt event)
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost"))
   navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -1433,3 +1644,900 @@ paintMascots();
     if (!me) flash("Sign up or log in and you’ll be added as friends automatically."); }
   else show(me ? "app" : "landing");
 })();
+
+/* ================= v5: calendar, groups, polls, chat, PlanGram ================= */
+let calMonth = new Date().toISOString().slice(0, 7), calTab = "all", calPlans = [], calSelected = "";
+let gramPeriod = "week", gramVis = "public", gramCat = "";
+let myGroups = [];
+
+function loginGate(box, what) {
+  box.innerHTML = `<div class="empty"><span class="mascot-slot" data-mascot="64"></span>
+    <b>${esc(what)} needs an account</b>Answering a plan link never does.
+    <br><br><button class="primary" type="button" data-nav="auth">Log in / sign up</button></div>`;
+  paintMascots();
+}
+
+/* ---- calendar ---- */
+async function loadCalendar() {
+  const box = $("#calendarBox");
+  if (!me) { loginGate(box, "Calendar"); $("#calendarDay").innerHTML = ""; return; }
+  box.innerHTML = '<div class="skel"></div>';
+  try {
+    const data = await api("me/calendar?month=" + calMonth);
+    calPlans = data.plans;
+    renderCalendar();
+    if (calTab === "freetime") loadFreetime();
+  } catch (e) { flash(e.message, true); }
+}
+function renderCalendar() {
+  const [y, m] = calMonth.split("-").map(Number);
+  const first = new Date(y, m - 1, 1), days = new Date(y, m, 0).getDate();
+  const lead = (first.getDay() + 6) % 7; // Monday first
+  const byDay = {};
+  for (const p of calPlans) {
+    if (calTab === "private" && p.visibility !== "private") continue;
+    if (calTab === "public" && p.visibility !== "public") continue;
+    const d = new Date(p.starts_at);
+    if (d.getFullYear() !== y || d.getMonth() !== m - 1) continue;
+    (byDay[d.getDate()] ||= []).push(p);
+  }
+  const today = new Date();
+  let cells = ["Mo","Tu","We","Th","Fr","Sa","Su"].map(d => `<span class="cal-dow">${d}</span>`).join("");
+  for (let i = 0; i < lead; i++) cells += '<span class="cal-day blank"></span>';
+  for (let d = 1; d <= days; d++) {
+    const list = byDay[d] || [];
+    const hasPriv = list.some(p => p.visibility === "private");
+    const hasPub = list.some(p => p.visibility === "public");
+    const cls = hasPriv && hasPub ? "both" : hasPriv ? "priv" : hasPub ? "pub" : "";
+    const isToday = today.getFullYear() === y && today.getMonth() === m - 1 && today.getDate() === d;
+    cells += `<button type="button" class="cal-day ${cls} ${isToday ? "today" : ""} ${calSelected === String(d) ? "sel" : ""}"
+      data-cal-day="${d}" aria-label="${d} ${first.toLocaleString(undefined,{month:"long"})}${list.length ? ", " + list.length + " plans" : ""}">
+      <b>${d}</b>${list.length ? `<span class="cal-dot ${cls}"></span>` : ""}</button>`;
+  }
+  $("#calendarBox").innerHTML = `<div class="card cal-card">
+    <div class="cal-head"><button class="ghost" id="calPrev" type="button">←</button>
+      <h3>${first.toLocaleString(undefined, { month: "long", year: "numeric" })}</h3>
+      <button class="ghost" id="calNext" type="button">→</button></div>
+    <div class="cal-grid">${cells}</div>
+    <p class="muted small center">Orange day = private plan · green day = public plan · half/half = both. Tap a day.</p></div>`;
+  const shift = n => { const d = new Date(y, m - 1 + n, 1);
+    calMonth = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+    calSelected = ""; loadCalendar(); };
+  $("#calPrev").onclick = () => shift(-1);
+  $("#calNext").onclick = () => shift(1);
+  document.querySelectorAll("[data-cal-day]").forEach(b => b.onclick = () => {
+    calSelected = b.dataset.calDay; renderCalendar(); renderCalDay(Number(b.dataset.calDay));
+  });
+  if (calSelected) renderCalDay(Number(calSelected));
+  else $("#calendarDay").innerHTML = "";
+}
+function renderCalDay(d) {
+  const [y, m] = calMonth.split("-").map(Number);
+  const list = calPlans.filter(p => {
+    const dt = new Date(p.starts_at);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d &&
+      (calTab === "all" || calTab === "freetime" || p.visibility === calTab);
+  });
+  $("#calendarDay").innerHTML = `<div class="section-head"><h2>${new Date(y, m - 1, d)
+    .toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</h2></div>` +
+    (list.length ? `<div class="cards">${list.map(planCard).join("")}</div>`
+      : `<div class="empty"><b>Nothing this day</b>Free day. Suspicious. Make a plan?
+         <br><br><button class="primary" type="button" data-nav="create">＋ New plan</button></div>`);
+}
+document.querySelectorAll("[data-cal-tab]").forEach(b => b.onclick = () => {
+  calTab = b.dataset.calTab;
+  document.querySelectorAll("[data-cal-tab]").forEach(x => x.classList.toggle("active", x === b));
+  $("#freetimeBox").hidden = calTab !== "freetime";
+  if (calTab === "freetime") loadFreetime();
+  renderCalendar();
+});
+
+/* ---- free time ---- */
+const fmtBlock = b => `${b.kind === "free" ? "🟢 Free" : "🔴 Busy"} ${fmtDate(b.starts_at)} → ${
+  new Date(b.ends_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}${b.label ? " · " + esc(b.label) : ""}${b.weekday !== null && b.weekday !== undefined ? " · weekly" : ""}`;
+async function loadFreetime() {
+  const box = $("#freetimeBox");
+  if (!me) { loginGate(box, "Free Time"); return; }
+  try {
+    const [mine, friendsData] = await Promise.all([api("me/freetime"), api("me/freetime/friends")]);
+    const tomorrow = new Date(Date.now() + 864e5); tomorrow.setHours(18, 0, 0, 0);
+    const dtLocal = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    box.innerHTML = `<div class="card">
+      <h2>🟢 Free Time</h2>
+      <p class="muted">Tell your people when you're free (green) or busy (red), and see where your free time overlaps theirs. You control who sees it.</p>
+      <label class="field"><span>Who can see my free time?</span>
+        <select id="ftShare">
+          ${[["friends","Friends"],["groups","Group mates"],["all","Everyone on Plan Up"],["none","Nobody (hidden)"]]
+            .map(([v, l]) => `<option value="${v}" ${mine.share === v ? "selected" : ""}>${l}</option>`).join("")}
+        </select></label>
+      <div class="grid2">
+        <label class="field"><span>From</span><input id="ftStart" type="datetime-local" value="${dtLocal(tomorrow)}"></label>
+        <label class="field"><span>Until</span><input id="ftEnd" type="datetime-local" value="${dtLocal(new Date(tomorrow.getTime() + 4 * 3600e3))}"></label>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>Kind</span><select id="ftKind"><option value="free">🟢 Free</option><option value="busy">🔴 Busy</option></select></label>
+        <label class="field"><span>Label (optional)</span><input id="ftLabel" maxlength="80" placeholder="Free evening, work, gym…"></label>
+      </div>
+      <label class="check-line"><input type="checkbox" id="ftWeekly"> Repeat weekly on this weekday</label>
+      <button class="primary big" id="ftAdd" type="button">Add block</button>
+      <h3>My blocks</h3>
+      ${mine.blocks.length ? mine.blocks.map(b => `<div class="person"><span>${fmtBlock(b)}</span>
+        <button class="ghost" data-ft-del="${b.id}" type="button">Delete</button></div>`).join("")
+        : `<p class="muted">No blocks yet. Add a free evening and let friends plan around it.</p>`}
+      <h3>✨ Overlaps with friends</h3>
+      ${friendsData.overlaps.length ? friendsData.overlaps.map(o =>
+        `<div class="person"><span>🟢 You + <b>${esc(o.name)}</b> both free<br>
+         <span class="muted small">${esc(fmtDate(o.starts_at))} → ${esc(new Date(o.ends_at)
+           .toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }))}</span></span>
+         <button class="primary" type="button" data-nav="create">Plan it</button></div>`).join("")
+        : `<p class="muted">No overlaps yet — add your free blocks, and friends who share theirs will line up here.</p>`}
+      <h3>Friends &amp; group mates</h3>
+      ${friendsData.people.length ? friendsData.people.map(e => `<div class="ft-person">
+        <b>${avatar(e.user.name, "", e.user)} ${personLink(e.user.name, e.user.id)}</b>
+        ${e.blocks.length ? e.blocks.map(b => `<div class="small">${fmtBlock(b)}</div>`).join("")
+          : `<div class="muted small">No upcoming blocks shared.</div>`}</div>`).join("")
+        : `<p class="muted">No friends or group mates sharing free time yet.</p>`}
+    </div>`;
+    $("#ftShare").onchange = async e => {
+      try { await api("me/freetime/share", { method: "POST", body: JSON.stringify({ share: e.target.value }) });
+        flash("Free-time sharing updated."); } catch (err) { flash(err.message, true); }
+    };
+    $("#ftAdd").onclick = async () => {
+      try {
+        const starts = new Date($("#ftStart").value);
+        await api("me/freetime", { method: "POST", body: JSON.stringify({
+          kind: $("#ftKind").value, starts_at: starts.toISOString(),
+          ends_at: new Date($("#ftEnd").value).toISOString(), label: $("#ftLabel").value,
+          weekday: $("#ftWeekly").checked ? starts.getDay() : null }) });
+        flash("Block added."); loadFreetime();
+      } catch (e) { flash(e.message, true); }
+    };
+    box.querySelectorAll("[data-ft-del]").forEach(b => b.onclick = async () => {
+      await api(`me/freetime/${b.dataset.ftDel}/delete`, { method: "POST", body: "{}" });
+      loadFreetime();
+    });
+  } catch (e) { flash(e.message, true); }
+}
+
+/* ---- groups ---- */
+async function loadGroups() {
+  const box = $("#groupsBox");
+  if (!me) { loginGate(box, "Groups"); $("#groupDetail").innerHTML = ""; return; }
+  try {
+    const data = await api("groups");
+    myGroups = data.groups;
+    paintGroupSelect();
+    box.innerHTML = `<div class="cards">${myGroups.map(g => {
+      const c = COVERS[g.cover_preset] || ["👨‍👩‍👧", "", "linear-gradient(120deg,#2563eb,#7c3aed)"];
+      return `<button class="plan-card group-card" type="button" data-group="${g.id}">
+        <div class="card-art" style="background:${c[2]}">
+          ${g.cover_url ? `<img class="cover-img" src="${esc(imgSrc(g.cover_url))}" alt="">` : ""}
+          <span class="cat-emoji">${c[0]}</span></div>
+        <div class="card-body"><span class="badge">${esc(g.role)}</span>
+          <h3>${esc(g.name)}</h3>
+          <div class="card-meta">${g.member_n} members${g.description ? "<br>" + esc(g.description) : ""}</div>
+        </div></button>`;
+    }).join("")}</div>
+    <form id="groupCreate" class="card form-card">
+      <h2>＋ New group</h2>
+      <label class="field"><span>Group name *</span><input name="name" required maxlength="80" placeholder="Best Friends, Sauna crew, Work lot…"></label>
+      <label class="field"><span>About (optional)</span><input name="description" maxlength="500" placeholder="What is this crew for?"></label>
+      <label class="field"><span>Cover</span><select name="cover_preset">
+        ${Object.entries(COVERS).map(([k, v]) => `<option value="${k}">${v[0]} ${v[1]}</option>`).join("")}
+      </select></label>
+      ${friends.length ? `<label class="field"><span>Add friends</span></label>
+        <div class="checks">${friends.map(f => `<label><input type="checkbox" name="group_member" value="${f.id}"> ${esc(f.name)}</label>`).join("")}</div>`
+        : `<p class="muted small">Add friends first (Friends tab) to pull them into a group.</p>`}
+      <button class="primary big" type="submit">Create group</button>
+    </form>`;
+    box.querySelectorAll("[data-group]").forEach(b => b.onclick = () => openGroup(Number(b.dataset.group)));
+    $("#groupCreate").onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try {
+        const r = await api("groups", { method: "POST", body: JSON.stringify({
+          name: f.get("name"), description: f.get("description"), cover_preset: f.get("cover_preset"),
+          member_ids: [...document.querySelectorAll('[name="group_member"]:checked')].map(x => Number(x.value)),
+        }) });
+        flash("Group created."); await loadGroups(); openGroup(r.group.id);
+      } catch (err) { flash(err.message, true); }
+    };
+  } catch (e) { flash(e.message, true); }
+}
+function paintGroupSelect() {
+  const sel = $("#groupSelect"), box = $("#groupPlanBox");
+  if (!sel) return;
+  sel.innerHTML = '<option value="">No group</option>' +
+    myGroups.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join("");
+  if (box) box.hidden = !myGroups.length;
+}
+async function openGroup(id) {
+  const box = $("#groupDetail");
+  box.innerHTML = '<div class="empty">Loading group…</div>';
+  box.scrollIntoView({ behavior: "smooth" });
+  try {
+    const d = await api("groups/" + id);
+    const g = d.group;
+    const memberIds = new Set(d.members.map(m => m.id));
+    const addable = friends.filter(f => !memberIds.has(f.id));
+    box.innerHTML = `<div class="card">
+      <div class="section-head"><h2>${esc(g.name)}</h2><span class="badge">${esc(d.role)}</span></div>
+      ${g.description ? `<p>${esc(g.description)}</p>` : ""}
+      <h3>Members (${d.members.length})</h3>
+      <div class="people">${d.members.map(m => `<div class="person"><span class="who">
+        ${avatar(m.name, "", m)}<span>${personLink(m.name, m.id)}</span></span>
+        <span class="muted small">${esc(m.role)}</span></div>`).join("")}</div>
+      ${addable.length ? `<div class="checks">${addable.map(f =>
+        `<label><input type="checkbox" name="group_add" value="${f.id}"> ${esc(f.name)}</label>`).join("")}</div>
+        <div class="row"><button class="primary" id="groupAddBtn" type="button">Add selected friends</button></div>` : ""}
+      <div class="row">
+        <button class="primary" id="groupPlanBtn" type="button">＋ Make a plan for this group</button>
+        <button class="ghost" id="groupLeave" type="button">Leave group</button>
+        ${d.role === "admin" ? `<button class="danger" id="groupDelete" type="button">Delete group</button>` : ""}
+      </div>
+      <h3>Group plans</h3>
+      ${d.plans.length ? `<div class="cards">${d.plans.map(planCard).join("")}</div>`
+        : `<p class="muted">No group plans yet. Poll it or just make one.</p>`}
+      <h3>🗳️ Polls</h3>
+      <div id="groupPolls">${d.polls.length ? d.polls.map(poll => `
+        <div class="poll ${poll.status}">
+          <b>${esc(poll.question)}</b> <span class="badge">${esc(poll.kind)}</span>
+          ${poll.status === "closed" ? `<span class="badge pub-badge">decided</span>` : ""}
+          ${poll.options.map(o => {
+            const total = poll.options.reduce((s, x) => s + x.votes, 0) || 1;
+            return `<button type="button" class="poll-opt ${poll.my_vote === o.id ? "mine" : ""} ${poll.winner_option_id === o.id ? "winner" : ""}"
+              data-vote="${poll.id}:${o.id}" ${poll.status !== "open" ? "disabled" : ""}>
+              <span>${esc(o.label)}${poll.winner_option_id === o.id ? " 🏆" : ""}</span>
+              <span class="poll-bar"><i style="width:${Math.round(o.votes / total * 100)}%"></i></span>
+              <b>${o.votes}</b></button>`;
+          }).join("")}
+          ${poll.status === "open" ? `<div class="row">
+            <input type="datetime-local" id="pollWhen-${poll.id}" aria-label="Plan time if poll closes">
+            <button class="primary" data-close-poll="${poll.id}" type="button">Close poll → make plan</button></div>`
+            : poll.created_plan_code ? `<p><a href="?p=${esc(poll.created_plan_code)}"><b>Open the winning plan →</b></a></p>` : ""}
+        </div>`).join("") : `<p class="muted">No polls yet. Activity or time — let the group decide.</p>`}</div>
+      <form id="pollForm" class="poll-form">
+        <label class="field"><span>New poll question</span>
+          <input name="question" required maxlength="160" placeholder="What shall we do? / When?"></label>
+        <div class="grid2">
+          <label class="field"><span>Type</span><select name="kind">
+            <option value="activity">Activity</option><option value="time">Time</option></select></label>
+          <label class="field"><span>Options (one per line)</span>
+            <textarea name="options" rows="3" required placeholder="Sauna&#10;Padel&#10;Cinema"></textarea></label>
+        </div>
+        <p class="muted small">Time poll? Write options like <b>Fri 19:00</b> — when you close it, pick the exact date/time and the winner becomes the plan.</p>
+        <button class="primary" type="submit">Start poll</button>
+      </form>
+      <h3>Group chat</h3>
+      <div class="chat-box" id="groupChat">${d.messages.length ? d.messages.map(m => `
+        <div class="chat-msg ${me && m.user_id === me.id ? "mine" : ""}">${avatar(m.name, "", m)}
+          <div><b>${personLink(m.name, m.user_id)}</b> <span class="muted small">${esc(fmtDate(m.created_at))}</span>
+          <div>${esc(m.body)}</div></div></div>`).join("")
+        : `<p class="muted">No messages yet. Say hei.</p>`}</div>
+      <div class="chat-send"><input id="groupMsg" maxlength="1000" placeholder="Message the group…">
+        <button class="primary" id="groupSend" type="button">Send</button></div>
+    </div>`;
+    const addBtn = $("#groupAddBtn");
+    if (addBtn) addBtn.onclick = async () => {
+      const ids = [...document.querySelectorAll('[name="group_add"]:checked')].map(x => Number(x.value));
+      const r = await api(`groups/${id}/members`, { method: "POST", body: JSON.stringify({ member_ids: ids }) });
+      flash(r.added + " added."); openGroup(id);
+    };
+    $("#groupPlanBtn").onclick = () => {
+      show("create");
+      setTimeout(() => { const sel = $("#groupSelect"); if (sel) sel.value = String(id); }, 80);
+    };
+    $("#groupLeave").onclick = async () => {
+      if (!confirm("Leave " + g.name + "?")) return;
+      await api(`groups/${id}/leave`, { method: "POST", body: "{}" });
+      flash("Left the group."); $("#groupDetail").innerHTML = ""; loadGroups();
+    };
+    const del = $("#groupDelete");
+    if (del) del.onclick = async () => {
+      if (!confirm("Delete " + g.name + " for everyone? Plans stay, group chat/polls go.")) return;
+      await api(`groups/${id}/delete`, { method: "POST", body: "{}" });
+      flash("Group deleted."); $("#groupDetail").innerHTML = ""; loadGroups();
+    };
+    box.querySelectorAll("[data-vote]").forEach(b => b.onclick = async () => {
+      const [pollId, optionId] = b.dataset.vote.split(":");
+      try { await api(`groups/${id}/polls/${pollId}/vote`, { method: "POST",
+          body: JSON.stringify({ option_id: Number(optionId) }) }); openGroup(id); }
+      catch (e) { flash(e.message, true); }
+    });
+    box.querySelectorAll("[data-close-poll]").forEach(b => b.onclick = async () => {
+      const when = document.getElementById("pollWhen-" + b.dataset.closePoll)?.value;
+      try {
+        const r = await api(`groups/${id}/polls/${b.dataset.closePoll}/close`, { method: "POST",
+          body: JSON.stringify({ starts_at: when ? new Date(when).toISOString() : undefined }) });
+        flash("🏆 " + r.winner.label + " won — plan created for the group.");
+        openGroup(id);
+      } catch (e) { flash(e.message, true); }
+    });
+    $("#pollForm").onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try {
+        await api(`groups/${id}/polls`, { method: "POST", body: JSON.stringify({
+          question: f.get("question"), kind: f.get("kind"),
+          options: String(f.get("options")).split("\n").map(s => s.trim()).filter(Boolean) }) });
+        flash("Poll started."); openGroup(id);
+      } catch (err) { flash(err.message, true); }
+    };
+    const send = async () => {
+      const input = $("#groupMsg");
+      if (!input.value.trim()) return;
+      try { await api(`groups/${id}/messages`, { method: "POST",
+          body: JSON.stringify({ body: input.value }) }); openGroup(id); }
+      catch (e) { flash(e.message, true); }
+    };
+    $("#groupSend").onclick = send;
+    $("#groupMsg").onkeydown = e => { if (e.key === "Enter") send(); };
+    const chat = $("#groupChat"); if (chat) chat.scrollTop = chat.scrollHeight;
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+/* ---- PlanGram + Recent ---- */
+async function loadPlangram() {
+  const box = $("#plangramBox");
+  box.innerHTML = '<div class="skel"></div>';
+  try {
+    const [gram, recent] = await Promise.all([
+      api(`plangram?period=${gramPeriod}&visibility=${gramVis}${gramCat ? "&category=" + gramCat : ""}`),
+      me ? api("me/recent").catch(() => ({ recent: [] })) : Promise.resolve({ recent: [] }),
+    ]);
+    const seg = (attr, cur, opts) => `<div class="seg">${opts.map(([v, l]) =>
+      `<button type="button" data-${attr}="${v}" class="${cur === v ? "active" : ""}">${l}</button>`).join("")}</div>`;
+    box.innerHTML = `
+      ${recent.recent.length ? `<div class="section-head"><h2>Recent — last 7 days</h2></div>
+        <div class="cards">${recent.recent.map(p => `<div class="recent-wrap">${planCard(p)}
+          <div class="recent-meta">👀 ${p.seen}/${p.invited} saw it · ✅ ${p.came} were there · ❤️ ${p.likes}
+            <span class="row">
+              <button class="ghost" data-recent-checkin="${esc(p.code)}" type="button">I was there</button>
+              <button class="ghost" data-recent-repeat="${esc(p.code)}" type="button">Repeat</button>
+              <button class="ghost" data-recent-hide="${esc(p.code)}" type="button">Delete</button>
+            </span></div></div>`).join("")}</div>` : ""}
+      <div class="section-head"><h2>🏆 TOP</h2></div>
+      ${seg("gram-period", gramPeriod, [["day","Day"],["week","Week"],["month","Month"],["all","All time"]])}
+      ${seg("gram-vis", gramVis, [["public","🌍 Public"],["private","🔒 Private"]])}
+      <div class="chips static">${["", ...CATS.map(c => c[0])].map(c =>
+        `<button type="button" class="chip ${gramCat === c ? "active" : ""}" data-gram-cat="${c}">${c ? esc(catById(c).label) : "✨ All categories"}</button>`).join("")}</div>
+      ${gram.plans.length ? `<div class="gram-grid">${gram.plans.map((p, i) => {
+        const c = coverOf(p);
+        const photo = p.photos?.[0]?.photo_url || p.cover_url;
+        return `<article class="gram-card">
+          <a href="?p=${esc(p.code)}" class="gram-art" style="background:${c.grad}">
+            ${photo ? `<img class="cover-img" src="${esc(imgSrc(photo))}" alt="" loading="lazy">` : ""}
+            <span class="cat-emoji">${c.emoji}</span>
+            ${i < 3 && p.likes > 0 ? `<span class="gram-rank">#${i + 1}</span>` : ""}
+          </a>
+          <div class="gram-body">
+            <b>${esc(p.title)}</b>
+            <span class="muted small">${esc(fmtDate(p.starts_at))}${p.place_name ? " · 📍 " + esc(p.place_name) : ""}</span>
+            <span class="muted small">by ${personLink(p.creator_name, p.creator_user_id)} · ${p.counts.in} were in</span>
+            ${p.photos?.length ? `<span class="muted small">📸 ${p.photos.length} photo${p.photos.length > 1 ? "s" : ""}${p.photos[0].caption ? " — " + esc(p.photos[0].caption) : ""}</span>` : ""}
+            <button class="like-btn ${p.liked_by_me ? "liked" : ""}" data-like="${esc(p.code)}" type="button">
+              ${p.liked_by_me ? "❤️" : "🤍"} ${p.likes}</button>
+          </div></article>`;
+      }).join("")}</div>`
+      : `<div class="empty"><span class="mascot-slot" data-mascot="64"></span><b>No finished plans here yet</b>
+         ${gramVis === "private" && !me ? "Log in for your private PlanGram."
+           : "Plans land here after they happen. Go make one happen, then come back for the glory."}
+         <br><br><button class="primary" type="button" data-nav="create">＋ Make a plan</button></div>`}`;
+    paintMascots();
+    box.querySelectorAll("[data-gram-period]").forEach(b => b.onclick = () => { gramPeriod = b.dataset.gramPeriod; loadPlangram(); });
+    box.querySelectorAll("[data-gram-vis]").forEach(b => b.onclick = () => {
+      if (b.dataset.gramVis === "private" && !me) return flash("Log in for your private PlanGram.", true);
+      gramVis = b.dataset.gramVis; loadPlangram();
+    });
+    box.querySelectorAll("[data-gram-cat]").forEach(b => b.onclick = () => { gramCat = b.dataset.gramCat; loadPlangram(); });
+    box.querySelectorAll("[data-like]").forEach(b => b.onclick = async () => {
+      if (!me) return flash("Log in to like PlanGram posts.", true);
+      try { await api(`plans/${b.dataset.like}/like`, { method: "POST", body: "{}" }); loadPlangram(); }
+      catch (e) { flash(e.message, true); }
+    });
+    box.querySelectorAll("[data-recent-checkin]").forEach(b => b.onclick = async () => {
+      try { await api(`plans/${b.dataset.recentCheckin}/checkin`, { method: "POST", body: "{}" });
+        flash("✅ Marked: you were there."); loadPlangram(); } catch (e) { flash(e.message, true); }
+    });
+    box.querySelectorAll("[data-recent-repeat]").forEach(b => b.onclick = async () => {
+      try { const r = await api(`plans/${b.dataset.recentRepeat}/repeat`, { method: "POST", body: "{}" });
+        flash("Repeated for next week — open it from My plans."); location.search = "?p=" + r.plan.code; }
+      catch (e) { flash(e.message, true); }
+    });
+    box.querySelectorAll("[data-recent-hide]").forEach(b => b.onclick = async () => {
+      if (!confirm("Remove this from your Recent and PlanGram? (Others still see theirs.)")) return;
+      await api(`plans/${b.dataset.recentHide}/hide`, { method: "POST", body: "{}" });
+      loadPlangram();
+    });
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+/* ---- plan detail v5: chat, location, recent actions ---- */
+let chatReplyTo = null, locWatch = null;
+async function initPlanV5(code, d) {
+  document.querySelectorAll("[data-add-friend]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "Sending…";
+    try {
+      const r = await api("friends/request", { method: "POST",
+        body: JSON.stringify({ user_id: Number(b.dataset.addFriend), plan_code: code }) });
+      b.textContent = r.status === "already_friends" ? "Friends ✓" : "Request sent";
+      flash(r.status === "already_friends" ? "Already friends." :
+        "Friend request sent — they'll see it in notifications and Friends.");
+      if (r.direction === "incoming") { b.disabled = false; b.textContent = "Answer request";
+        b.onclick = () => show("friends"); }
+    } catch (e) { b.disabled = false; b.textContent = "＋ Add friend"; flash(e.message, true); }
+  });
+  const p = d.plan;
+  const chatCard = $("#planChatCard"), locCard = $("#planLocCard"), gramCard = $("#planGramCard");
+  const rep = $("#reportPlan");
+  if (rep) rep.onclick = async () => {
+    const reason = prompt("Report this plan — what's wrong? (optional)") ?? null;
+    if (reason === null) return;
+    try { await api(`plans/${code}/report`, { method: "POST", body: JSON.stringify({ reason }) });
+      flash("Reported. Thanks — we'll take a look."); }
+    catch (e) { flash(e.message, true); }
+  };
+  const blk = $("#blockOrganizer");
+  if (blk) blk.onclick = async () => {
+    if (!confirm("Block the organizer? They can't friend-request you and you stop being friends.")) return;
+    try { await api(`users/${d.plan.creator_user_id}/block`, { method: "POST", body: "{}" });
+      flash("Blocked."); await refreshMe(); }
+    catch (e) { flash(e.message, true); }
+  };
+  if (gramCard) {
+    gramCard.innerHTML = `<h2>📸 PlanGram</h2>
+      ${d.photos?.length ? `<div class="gram-photos">${d.photos.map(ph =>
+        `<figure><img src="${esc(imgSrc(ph.photo_url))}" alt="" loading="lazy">
+         <figcaption>${esc(ph.name)}${ph.caption ? " — " + esc(ph.caption) : ""}</figcaption></figure>`).join("")}</div>`
+        : `<p class="muted">${d.finished ? "No photos yet. Add the proof it happened." : "After the plan, photos land here and on PlanGram."}</p>`}
+      <div class="row">
+        <button class="like-btn ${d.liked_by_me ? "liked" : ""}" id="planLike" type="button">${d.liked_by_me ? "❤️" : "🤍"} ${d.likes || 0}</button>
+        ${d.finished ? `<button class="ghost" id="planCheckin" type="button">✅ I was there</button>
+        <button class="ghost" id="planRepeat" type="button">🔁 Repeat plan</button>` : ""}
+      </div>
+      ${d.viewer.is_member ? `<label class="field"><span>Add a photo (URL or upload)</span>
+        <input id="gramPhotoUrl" maxlength="500" placeholder="https://…"></label>
+        <div class="row"><label class="ghost file-btn">📷 Upload photo
+          <input type="file" id="gramPhotoUpload" accept="image/*" hidden></label>
+          <input id="gramCaption" maxlength="300" placeholder="Caption (optional)" style="flex:1">
+          <button class="primary" id="gramPhotoBtn" type="button">Post photo</button></div>` : ""}`;
+    const like = $("#planLike");
+    if (like) like.onclick = async () => {
+      if (!me) return flash("Log in to like.", true);
+      try { await api(`plans/${code}/like`, { method: "POST", body: "{}" }); openPlan(code); }
+      catch (e) { flash(e.message, true); }
+    };
+    const ci = $("#planCheckin");
+    if (ci) ci.onclick = async () => {
+      try { await api(`plans/${code}/checkin`, { method: "POST",
+          body: JSON.stringify({ name: me ? me.name : store.get("name", "") }) });
+        flash("✅ You were there. History remembers."); openPlan(code); }
+      catch (e) { flash(e.message, true); }
+    };
+    const rp = $("#planRepeat");
+    if (rp) rp.onclick = async () => {
+      try { const r = await api(`plans/${code}/repeat`, { method: "POST", headers: creatorHeaders(code), body: "{}" });
+        const tokens = store.get("tokens", {}); tokens[r.plan.code] = r.creator_token; store.set("tokens", tokens);
+        location.search = "?p=" + r.plan.code; }
+      catch (e) { flash(e.message, true); }
+    };
+    const up = $("#gramPhotoUpload");
+    if (up) up.onchange = async () => {
+      if (!up.files[0]) return;
+      try { const url = await uploadImage(up.files[0]); $("#gramPhotoUrl").value = url;
+        flash("Photo uploaded — hit Post photo."); }
+      catch (e) { flash(e.message, true); }
+    };
+    const pb = $("#gramPhotoBtn");
+    if (pb) pb.onclick = async () => {
+      try { await api(`plans/${code}/plangram-photo`, { method: "POST", body: JSON.stringify({
+          photo_url: $("#gramPhotoUrl").value, caption: $("#gramCaption").value }) });
+        flash("📸 On PlanGram."); openPlan(code); }
+      catch (e) { flash(e.message, true); }
+    };
+  }
+  if (chatCard) {
+    if (!d.viewer.is_member) {
+      chatCard.innerHTML = `<h2>💬 Plan chat</h2><p class="muted">Chat is for the organizer,
+        invited friends and people who are <b>in</b>. ${me ? "Tap I'm in (or get approved) and the chat opens."
+        : "Log in and join to chat — answering the link itself never needs an account."}</p>`;
+    } else {
+      chatCard.innerHTML = `<h2>💬 Plan chat</h2><div class="chat-box" id="planChatBox">
+        <p class="muted">Loading…</p></div>
+        <p class="muted small" id="chatReplyHint" hidden></p>
+        <div class="chat-send"><input id="planChatInput" maxlength="1000" placeholder="Message the plan…">
+        <button class="primary" id="planChatSend" type="button">Send</button></div>`;
+      const renderChat = async () => {
+        try {
+          const data = await api(`plans/${code}/chat`, { headers: creatorHeaders(code) });
+          const byId = Object.fromEntries(data.messages.map(m => [m.id, m]));
+          $("#planChatBox").innerHTML = data.messages.length ? data.messages.map(m => `
+            <div class="chat-msg ${me && m.user_id === me.id ? "mine" : ""}">${avatar(m.name, "", m)}
+              <div><b>${personLink(m.name, m.user_id)}</b>
+              <span class="muted small">${esc(fmtDate(m.created_at))}</span>
+              ${m.reply_to_id && byId[m.reply_to_id] ? `<div class="chat-quote">↩ ${esc(byId[m.reply_to_id].name)}: ${esc(byId[m.reply_to_id].body.slice(0, 80))}</div>` : ""}
+              <div>${esc(m.body)}</div>
+              <div class="chat-meta">
+                ${m.reactions.map(r => `<span class="reaction">${r.emoji} ${r.count}</span>`).join("")}
+                ${["❤️","😂","👍","🔥"].map(e =>
+                  `<button type="button" class="react-btn" data-react="${m.id}:${e}" aria-label="React ${e}">${e}</button>`).join("")}
+                <button type="button" class="react-btn" data-reply="${m.id}">↩ Reply</button>
+                ${m.seen_by.length ? `<span class="muted small">Seen by ${esc(m.seen_by.join(", "))}</span>` : ""}
+              </div></div></div>`).join("")
+            : `<p class="muted">No messages yet. “Hei, ok mulle sobib 14:10” energy, please.</p>`;
+          const box = $("#planChatBox"); box.scrollTop = box.scrollHeight;
+          box.querySelectorAll("[data-react]").forEach(b => b.onclick = async () => {
+            const [mid, emoji] = b.dataset.react.split(":");
+            await api(`plans/${code}/chat/${mid}/react`, { method: "POST",
+              body: JSON.stringify({ emoji }) });
+            renderChat();
+          });
+          box.querySelectorAll("[data-reply]").forEach(b => b.onclick = () => {
+            chatReplyTo = Number(b.dataset.reply);
+            const hint = $("#chatReplyHint");
+            hint.hidden = false;
+            hint.textContent = "Replying to " + (byId[chatReplyTo]?.name || "message") + " — tap Send. (Tap again to cancel)";
+            hint.onclick = () => { chatReplyTo = null; hint.hidden = true; };
+            $("#planChatInput").focus();
+          });
+        } catch (e) { $("#planChatBox").innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+      };
+      renderChat();
+      const send = async () => {
+        const input = $("#planChatInput");
+        if (!input.value.trim()) return;
+        try {
+          await api(`plans/${code}/chat`, { method: "POST", headers: creatorHeaders(code),
+            body: JSON.stringify({ body: input.value, reply_to_id: chatReplyTo }) });
+          input.value = ""; chatReplyTo = null; $("#chatReplyHint").hidden = true;
+          renderChat();
+        } catch (e) { flash(e.message, true); }
+      };
+      $("#planChatSend").onclick = send;
+      $("#planChatInput").onkeydown = e => { if (e.key === "Enter") send(); };
+    }
+  }
+  if (locCard) {
+    if (!d.viewer.is_member) {
+      locCard.innerHTML = `<h2>📍 Live location</h2><p class="muted">Members who opt in can share
+        their live pin during the plan. Join the plan to see or share — nobody is tracked by default, ever.</p>`;
+    } else {
+      locCard.innerHTML = `<h2>📍 Live location <span class="badge">opt-in</span></h2>
+        <p class="muted small">Only if you tap share: plan members see your pin from 2h before the plan
+        until it ends, then it auto-deletes. Stop anytime. No background tracking — your phone sends
+        a pin only while this page is open and sharing is on.</p>
+        <div id="locMap" class="map small" hidden></div>
+        <div id="locList"><p class="muted">Checking who's sharing…</p></div>
+        <div class="row">
+          <button class="primary" id="locShare" type="button">📍 Share my live location</button>
+          <button class="ghost" id="locStop" type="button" hidden>Stop sharing</button>
+          <button class="ghost" id="locRefresh" type="button">Refresh pins</button>
+        </div>`;
+      let locMap = null;
+      const renderLoc = async () => {
+        try {
+          const data = await api(`plans/${code}/location`, { headers: creatorHeaders(code) });
+          $("#locStop").hidden = !data.sharing;
+          $("#locShare").hidden = data.sharing;
+          $("#locList").innerHTML = data.shares.length ? data.shares.map(s =>
+            `<div class="person"><span class="who">${avatar(s.name, "", s)}<span>
+              ${personLink(s.name, s.user_id)}${s.label ? " · " + esc(s.label) : ""}
+              <br><span class="muted small">updated ${esc(fmtDate(s.updated_at))} · expires ${esc(fmtDate(s.expires_at))}</span>
+              </span></span>
+              <a class="ghost" target="_blank" rel="noopener"
+                 href="https://www.openstreetmap.org/?mlat=${s.lat}&mlon=${s.lng}#map=16/${s.lat}/${s.lng}">Directions</a></div>`).join("")
+            : `<p class="muted">Nobody is sharing right now.</p>`;
+          if (data.shares.length && typeof L !== "undefined") {
+            const el = $("#locMap"); el.hidden = false;
+            if (!locMap) locMap = baseMap("locMap", [data.shares[0].lat, data.shares[0].lng], 14);
+            locMap.eachLayer(l => { if (l instanceof L.Marker) locMap.removeLayer(l); });
+            for (const s of data.shares)
+              L.marker([s.lat, s.lng]).addTo(locMap).bindPopup(esc(s.name));
+            locMap.fitBounds(data.shares.map(s => [s.lat, s.lng]), { padding: [30, 30], maxZoom: 15 });
+            setTimeout(() => locMap.invalidateSize(), 60);
+          }
+        } catch (e) { $("#locList").innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+      };
+      renderLoc();
+      $("#locRefresh").onclick = renderLoc;
+      $("#locShare").onclick = () => {
+        if (!navigator.geolocation) return flash("This browser has no location support.", true);
+        const push = pos => api(`plans/${code}/location`, { method: "POST",
+          headers: creatorHeaders(code),
+          body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude }) })
+          .then(() => { flash("📍 Sharing with plan members until the plan ends."); renderLoc(); })
+          .catch(e => flash(e.message, true));
+        navigator.geolocation.getCurrentPosition(push,
+          () => flash("Location permission denied — nothing shared.", true), { timeout: 10000 });
+        if (locWatch) navigator.geolocation.clearWatch(locWatch);
+        locWatch = navigator.geolocation.watchPosition(push, () => {},
+          { enableHighAccuracy: false, maximumAge: 60000 });
+      };
+      $("#locStop").onclick = async () => {
+        if (locWatch) { navigator.geolocation.clearWatch(locWatch); locWatch = null; }
+        await api(`plans/${code}/location/stop`, { method: "POST", body: "{}" });
+        flash("Location sharing stopped and pin deleted."); renderLoc();
+      };
+    }
+  }
+}
+
+async function loadFriendRequests() {
+  const box = $("#friendRequests"); if (!box || !me) return;
+  try {
+    const d = await api("friends/requests");
+    const row = (r, actions) => `<div class="person"><span class="who">${avatar(r.user.name, "", r.user)}
+      <span>${personLink(r.user.name, r.user.id)}${r.plan_code ? `<br><span class="muted small">from an event you were both in</span>` : ""}</span></span>
+      <span class="row" style="margin:0">${actions}</span></div>`;
+    box.innerHTML =
+      (d.incoming.length ? `<h3>Friend requests (${d.incoming.length})</h3><div class="people">` +
+        d.incoming.map(r => row(r,
+          `<button class="primary friend-btn" type="button" data-fr-accept="${r.id}">Accept</button>
+           <button class="ghost friend-btn" type="button" data-fr-decline="${r.id}">Decline</button>`)).join("") + "</div>" : "") +
+      (d.outgoing.length ? `<h3>Sent requests</h3><div class="people">` +
+        d.outgoing.map(r => row(r,
+          `<span class="muted small">Pending</span>
+           <button class="ghost friend-btn" type="button" data-fr-cancel="${r.id}">Cancel</button>`)).join("") + "</div>" : "");
+    const act = async (id, action, msg) => {
+      try { await api(`friends/requests/${id}/${action}`, { method: "POST", body: "{}" });
+        flash(msg); await refreshMe(); renderFriends();
+      } catch (e) { flash(e.message, true); }
+    };
+    box.querySelectorAll("[data-fr-accept]").forEach(b =>
+      b.onclick = () => act(b.dataset.frAccept, "accept", "Friends now 🎉"));
+    box.querySelectorAll("[data-fr-decline]").forEach(b =>
+      b.onclick = () => act(b.dataset.frDecline, "decline", "Request declined."));
+    box.querySelectorAll("[data-fr-cancel]").forEach(b =>
+      b.onclick = () => act(b.dataset.frCancel, "cancel", "Request cancelled."));
+  } catch (e) { box.innerHTML = ""; }
+}
+
+/* ================= plan-creation wizard: When -> Category -> Subtype -> Where+who -> Details ================= */
+const TAXONOMY = [
+  ["dating", "💘", "Dating", true, [
+    ["coffee-date","☕","Coffee date",1],["dinner-date","🍽️","Dinner date",2],
+    ["walk-date","🚶","Walk date",1.5],["activity-date","🎯","Activity date",2],
+    ["blind-date","🙈","Blind date",2],["double-date","👫","Double date",2],
+    ["speed-dating","⚡","Speed dating",2],["casual","😎","Casual",2],
+    ["serious","💍","Serious",2],["one-night-stand","🌙","One-night stand",3]]],
+  ["food-drink", "🍽️", "Food & Drink", false, [
+    ["breakfast","🍳","Breakfast",1],["brunch","🥐","Brunch",1.5],["lunch","🥗","Lunch",1],
+    ["dinner","🍝","Dinner",2],["coffee","☕","Coffee",1],["beer","🍺","Beer",2],
+    ["wine","🍷","Wine",2],["cocktails","🍸","Cocktails",2],["dessert","🍰","Dessert",1],
+    ["tasting","🧀","Tasting",2]]],
+  ["free-time", "🎉", "Free Time", false, [
+    ["sauna-spa","🧖","Sauna & Spa",3],["cinema","🎬","Cinema",2.5],["concert","🎵","Concert",3],
+    ["festival","🎪","Festival",6],["theatre","🎭","Theatre",2.5],["museum","🏛️","Museum",2],
+    ["bowling","🎳","Bowling",2],["pool","🎱","Pool / Billiards",2],
+    ["board-games","🎲","Board games",3],["video-games","🎮","Video games",3],
+    ["paintball","🔫","Paintball",3],["karaoke","🎤","Karaoke",3],["beach","🏖️","Beach",4],
+    ["picnic-grill","🧺","Picnic & Grill",3],["shopping","🛍️","Shopping",2],
+    ["movie-night","🍿","Movie night",3],["chill","😌","Chill",2]]],
+  ["nightlife", "🌙", "Nightlife", true, [
+    ["bar","🍺","Bar",3],["lounge","🛋️","Lounge",3],["nightclub","🪩","Nightclub",4],
+    ["karaoke","🎤","Karaoke",3],["girls-night","💃","Girls night",4],
+    ["boys-night","🕺","Boys night",4],["dancing","💃","Dancing",3]]],
+  ["sport", "🏃", "Sport", false, [
+    ["gym-weights","🏋️","Gym & Weights",1.5],["running","🏃","Running",1],
+    ["walking","🚶","Walking",1.5],["cycling","🚴","Cycling",2],["swimming","🏊","Swimming",1.5],
+    ["yoga-pilates","🧘","Yoga & Pilates",1],["crossfit","💪","CrossFit",1],
+    ["boxing-kickboxing","🥊","Boxing & Kickboxing",1.5],["football","⚽","Football",2],
+    ["basketball","🏀","Basketball",2],["volleyball","🏐","Volleyball",2],
+    ["beach-volleyball","🏖️","Beach volleyball",2],["tennis-padel","🎾","Tennis & Padel",1.5],
+    ["table-tennis","🏓","Table tennis",1.5],["golf","⛳","Golf",4],["disc-golf","🥏","Disc golf",2],
+    ["ice-skating","⛸️","Ice skating",2],["skateboarding","🛹","Skateboarding",2],
+    ["ski-snowboard","🎿","Ski & Snowboard",6],["surf-wake-wind","🏄","Surf / Wake / Wind",3],
+    ["horse-riding","🐴","Horse riding",2],["motocross-motorcycling","🏍️","Motocross & Motorcycling",3],
+    ["skydiving","🪂","Skydiving",4]]],
+  ["travel", "✈️", "Travel", false, [
+    ["day-trip","🚌","Day trip",8],["road-trip","🚗","Road trip",12],
+    ["weekend-getaway","🧳","Weekend getaway",24],["hotel-spa","🏨","Hotel & Spa",24],
+    ["backpacking","🎒","Backpacking",24],["hiking","🥾","Hiking",5],["beach-trip","🏖️","Beach trip",8]]],
+  ["other", "✨", "Other / Custom", false, []],
+];
+const ADULT_SUBS = ["one-night-stand","beer","wine","cocktails","bar","lounge","nightclub","girls-night","boys-night"];
+const subLabel = id => {
+  for (const [, , , , subs] of TAXONOMY) { const s = subs.find(x => x[0] === id); if (s) return s[2]; }
+  return String(id || "").replace(/-/g, " ");
+};
+const isAdult = () => !!(me && me.age >= 18);
+let wizStep = 1, wizWhen = "", wizTime = 19, wizShowAllSubs = false, wizSubQuery = "";
+const WIZ_TITLES = ["When?", "What kind of plan?", "Pick the exact thing", "Where & who?", "Details & create"];
+function wizSetStart() {
+  const d = new Date(); d.setSeconds(0, 0);
+  if (wizWhen === "tonight") { d.setHours(Math.max(wizTime, 20), 0); if (d < new Date()) d.setDate(d.getDate() + 1); }
+  else if (wizWhen === "tomorrow") { d.setDate(d.getDate() + 1); d.setHours(wizTime, 0); }
+  else if (wizWhen === "weekend") {
+    const add = ((6 - d.getDay()) + 7) % 7 || 7; d.setDate(d.getDate() + add); d.setHours(wizTime, 0);
+  } else if (wizWhen === "flexible") { d.setDate(d.getDate() + 2); d.setHours(wizTime, 0); }
+  else { d.setHours(wizTime, 0); if (d < new Date()) d.setHours(d.getHours() + 2); }
+  const input = document.querySelector('[name="starts_at"]');
+  if (input && wizWhen !== "pick")
+    input.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+function wizCard(active, attrs, emoji, label, sub = "") {
+  return `<button type="button" class="wiz-card ${active ? "active" : ""}" ${attrs}>
+    <span class="wiz-emoji">${emoji}</span><b>${esc(label)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</button>`;
+}
+function renderWizard() {
+  const body = $("#wizBody"); if (!body) return;
+  $("#wizBar").style.width = (wizStep / 5 * 100) + "%";
+  $("#wizStepLabel").textContent = `Step ${wizStep} of 5 — ${WIZ_TITLES[wizStep - 1]}`;
+  $("#wizBack").disabled = wizStep === 1;
+  $("#wizNext").textContent = wizStep === 5 ? "Review below ↓" : "Next →";
+  $("#wizSkip").hidden = wizStep === 5;
+  $("#createForm").hidden = wizStep !== 5;
+  if (wizStep === 1) {
+    const opts = [["today","☀️","Today"],["tonight","🌙","Tonight"],["tomorrow","🌅","Tomorrow"],
+      ["weekend","🎉","Weekend"],["pick","📅","Pick a time"],["flexible","🤷","Flexible"]];
+    body.innerHTML = `<h3 class="wiz-q">When?</h3><div class="wiz-grid">
+      ${opts.map(([id, e, l]) => wizCard(wizWhen === id, `data-when="${id}"`, e, l)).join("")}</div>
+      <h4>Time of day</h4><div class="row">
+      ${[[10,"Morning 10:00"],[12,"Lunch 12:00"],[15,"Afternoon 15:00"],[19,"Evening 19:00"],[21,"Night 21:00"]]
+        .map(([h, l]) => `<button type="button" class="chip-btn ${wizTime === h ? "active" : ""}" data-wiztime="${h}">${l}</button>`).join("")}
+      </div>${wizWhen === "pick" ? `<label class="field"><span>Exact date & time</span>
+        <input type="datetime-local" id="wizPick"></label>` : ""}
+      ${wizWhen === "flexible" ? `<p class="muted small">We'll put a placeholder time — say "flexible" in the note and agree in chat.</p>` : ""}`;
+    body.querySelectorAll("[data-when]").forEach(b => b.onclick = () => {
+      wizWhen = b.dataset.when; wizSetStart(); renderWizard();
+      if (wizWhen !== "pick") setTimeout(() => { wizStep = 2; renderWizard(); }, 180);
+    });
+    body.querySelectorAll("[data-wiztime]").forEach(b => b.onclick = () => {
+      wizTime = Number(b.dataset.wiztime); wizSetStart(); renderWizard();
+    });
+    const pick = $("#wizPick");
+    if (pick) pick.onchange = () => {
+      document.querySelector('[name="starts_at"]').value = pick.value;
+    };
+  } else if (wizStep === 2) {
+    body.innerHTML = `<h3 class="wiz-q">What kind of plan?</h3><div class="wiz-grid">
+      ${TAXONOMY.map(([id, e, l, adult]) => wizCard(selectedCat === id, `data-wizcat="${id}"`, e, l,
+        adult ? "18+" : "")).join("")}</div>
+      <p class="muted small">Dating & nightlife are 18+ — you need an account with your age (18+) in Profile.</p>`;
+    body.querySelectorAll("[data-wizcat]").forEach(b => b.onclick = () => {
+      const cat = TAXONOMY.find(c => c[0] === b.dataset.wizcat);
+      if (cat[3] && !isAdult()) {
+        flash(me ? "18+ only: add your age (18+) in Profile → Your public profile first."
+                 : "18+ only: log in and add your age (18+) in Profile first.", true);
+        if (!me) show("auth");
+        return;
+      }
+      selectedCat = cat[0]; selectedSub = ""; wizShowAllSubs = false; wizSubQuery = "";
+      if (cat[0] === "dating")
+        document.querySelector('[name="visibility"][value="private"]').checked = true;
+      renderPickers(); wizStep = 3; renderWizard();
+    });
+  } else if (wizStep === 3) {
+    const cat = TAXONOMY.find(c => c[0] === selectedCat) || TAXONOMY[6];
+    const q = wizSubQuery.toLowerCase();
+    let subs = cat[4].filter(s => !q || s[2].toLowerCase().includes(q));
+    const shown = wizShowAllSubs || q ? subs : subs.slice(0, 8);
+    body.innerHTML = `<h3 class="wiz-q">${cat[1]} ${esc(cat[2])} — pick the exact thing</h3>
+      ${cat[4].length > 8 ? `<label class="field"><span>Search</span>
+        <input id="wizSubSearch" placeholder="e.g. gym, sauna, blind…" value="${esc(wizSubQuery)}" autocomplete="off"></label>` : ""}
+      <div class="wiz-grid">${shown.map(([id, e, l]) =>
+        wizCard(selectedSub === id, `data-wizsub="${id}"`, e, l, ADULT_SUBS.includes(id) ? "18+" : "")).join("")}
+      </div>
+      ${!wizShowAllSubs && !q && subs.length > 8 ?
+        `<button type="button" class="ghost" id="wizMoreSubs">Show all ${subs.length} ↓</button>` : ""}
+      <label class="field"><span>…or write your own</span>
+        <input id="wizCustomSub" placeholder="Custom idea" autocomplete="off"></label>`;
+    const search = $("#wizSubSearch");
+    if (search) search.oninput = () => { wizSubQuery = search.value; renderWizard();
+      const s2 = $("#wizSubSearch"); s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length); };
+    const more = $("#wizMoreSubs"); if (more) more.onclick = () => { wizShowAllSubs = true; renderWizard(); };
+    body.querySelectorAll("[data-wizsub]").forEach(b => b.onclick = () => {
+      const sub = cat[4].find(s => s[0] === b.dataset.wizsub);
+      if (ADULT_SUBS.includes(sub[0]) && !isAdult()) {
+        flash("18+ only: add your age (18+) in Profile first.", true); return;
+      }
+      selectedSub = sub[0];
+      const title = document.querySelector('[name="title"]');
+      if (title) title.value = sub[2];
+      const dur = $("#durationRange");
+      if (dur) { dur.value = Math.min(12, sub[3]); dur.dispatchEvent(new Event("input")); }
+      wizStep = 4; renderWizard();
+    });
+    const custom = $("#wizCustomSub");
+    if (custom) custom.onchange = () => {
+      const v = custom.value.trim(); if (!v) return;
+      selectedSub = v.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+      document.querySelector('[name="title"]').value = v;
+      wizStep = 4; renderWizard();
+    };
+  } else if (wizStep === 4) {
+    const vis = document.querySelector('[name="visibility"]:checked')?.value || "private";
+    const cap = document.querySelector('[name="capacity"]')?.value || "";
+    body.innerHTML = `<h3 class="wiz-q">Where & who?</h3>
+      <label class="field"><span>Where? (optional — map pin in next step)</span>
+        <input id="wizPlace" placeholder="Place name or area" autocomplete="off"
+          value="${esc(document.querySelector('[name="place_name"]')?.value || "")}"></label>
+      <h4>Who can see it?</h4><div class="wiz-grid two">
+        ${wizCard(vis === "private", 'data-wizvis="private"', "🔒", "Private", "Link / invited only")}
+        ${wizCard(vis === "public", 'data-wizvis="public"', "🌍", "Public", "On map, request to join")}
+      </div>
+      <h4>Max people</h4><div class="row">
+        ${[["2","2"],["4","4"],["6","6"],["10","10"],["","No limit"]].map(([v, l]) =>
+          `<button type="button" class="chip-btn ${String(cap) === v ? "active" : ""}" data-wizcap="${v}">${l}</button>`).join("")}
+      </div>`;
+    $("#wizPlace").oninput = e => document.querySelector('[name="place_name"]').value = e.target.value;
+    body.querySelectorAll("[data-wizvis]").forEach(b => b.onclick = () => {
+      document.querySelector(`[name="visibility"][value="${b.dataset.wizvis}"]`).checked = true;
+      renderWizard();
+    });
+    body.querySelectorAll("[data-wizcap]").forEach(b => b.onclick = () => {
+      const capInput = $("#capacityInput"); capInput.value = b.dataset.wizcap;
+      capInput.dispatchEvent(new Event("input")); renderWizard();
+    });
+  } else {
+    const title = document.querySelector('[name="title"]')?.value || "Your plan";
+    const starts = document.querySelector('[name="starts_at"]')?.value;
+    body.innerHTML = `<h3 class="wiz-q">Details & create</h3>
+      <div class="wiz-summary">
+        <span class="badge">${esc(subLabel(selectedSub) || selectedCat || "Plan")}</span>
+        <b>${esc(title)}</b>
+        <span class="muted">${starts ? esc(fmtDate(new Date(starts).toISOString())) : "Pick a time below"}</span>
+      </div>
+      <p class="muted small">Everything below is editable — title, exact time, pin, cover, note, invites. Then hit Create.</p>`;
+  }
+}
+$("#wizBack").onclick = () => { if (wizStep > 1) { wizStep--; renderWizard(); } };
+$("#wizSkip").onclick = () => { wizStep = Math.min(5, wizStep + 1); renderWizard(); };
+$("#wizNext").onclick = () => {
+  if (wizStep === 1 && !wizWhen) { wizWhen = "today"; wizSetStart(); }
+  if (wizStep < 5) { wizStep++; renderWizard(); }
+  else $("#createForm").scrollIntoView({ behavior: "smooth" });
+};
+renderWizard();
+
+/* ---- Miro-simple Plan top: Make | Join | Active + category scroll row ---- */
+let joinCatFilter = "all";
+const PLAN_TOP_CATS = [["all","✨","All"],["dating","💘","Dating"],["food-drink","🍽️","Food & Drink"],
+  ["free-time","🎉","Free Time"],["nightlife","🌙","Nightlife"],["sport","🏃","Sport & Fitness"],
+  ["travel","✈️","Travel"],["other","✨","Other"]];
+function renderPlanTop() {
+  const mode = currentView === "create" ? "make" : currentView === "mine" ? "active" : "join";
+  const activeCat = mode === "make" ? (selectedCat || "all") : joinCatFilter;
+  document.querySelectorAll("[data-plan-top]").forEach(el => {
+    el.innerHTML = `<div class="plan-seg" role="tablist">
+        <button type="button" data-plan-mode="make" class="${mode === "make" ? "active" : ""}">Make a plan</button>
+        <button type="button" data-plan-mode="join" class="${mode === "join" ? "active" : ""}">Join plans</button>
+        <button type="button" data-plan-mode="active" class="${mode === "active" ? "active" : ""}">Active</button>
+      </div>
+      <div class="plan-cat-row" role="tablist" aria-label="Categories">
+        ${PLAN_TOP_CATS.map(([id, e, l]) =>
+          `<button type="button" class="plan-cat ${activeCat === id ? "active" : ""}" data-plan-cat="${id}">${e} ${l}</button>`).join("")}
+      </div>`;
+    el.querySelectorAll("[data-plan-mode]").forEach(b => b.onclick = () => {
+      if (b.dataset.planMode === "make") { show("create"); }
+      else if (b.dataset.planMode === "join") { show("discover"); }
+      else show("mine");
+      renderPlanTop();
+    });
+    el.querySelectorAll("[data-plan-cat]").forEach(b => b.onclick = () => {
+      const cat = b.dataset.planCat;
+      if (currentView === "create") {
+        if (cat === "all") { wizStep = 2; renderWizard(); renderPlanTop(); return; }
+        const tax = TAXONOMY.find(c => c[0] === cat);
+        if (tax && tax[3] && !isAdult()) {
+          flash(me ? "18+ only: add your age (18+) in Profile first."
+                   : "18+ only: log in and add your age (18+) in Profile first.", true);
+          if (!me) show("auth");
+          return;
+        }
+        selectedCat = cat; selectedSub = ""; wizShowAllSubs = false; wizSubQuery = "";
+        if (cat === "dating")
+          document.querySelector('[name="visibility"][value="private"]').checked = true;
+        renderPickers(); wizStep = 3; renderWizard(); renderPlanTop();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        joinCatFilter = cat;
+        if (currentView !== "discover") show("discover");
+        loadDiscover(); renderPlanTop();
+      }
+    });
+  });
+}
+const _showOrig = show;
+show = function (view) { _showOrig(view); renderPlanTop(); };
+renderPlanTop();

@@ -10,6 +10,98 @@ is useless if your friends aren’t on it yet.
 
 Live: https://robillionair.com/planup/
 
+## v5/v6 Miro-simple (2026-12-31)
+
+The Miro board is the source of truth: **PLAN / Contacts / Calendar /
+Settings** bottom nav, orange = private, green = public, Make Plan /
+Join Plan on top with a horizontally scrolling category row
+(All / Dating / Food & Drink / Free Time / Nightlife / Sport & Fitness /
+Travel / Other). Home = **New Activity +**, **Active** (plan card: group,
+planner, category, title, start, location, photo, Max/Going/Maybe/Can't/
+No response, chat preview that opens plan chat), **Recent** (＋ restarts
+the same plan, editable), Make/Join + PRIVATE/PUBLIC segmented controls.
+One obvious action per screen; dashboard/clutter hidden.
+
+- **Creation**: category scroll row on top → subtype chips (popular first,
+  search, show-all, custom) → when/where/who → details. Taxonomy: Dating
+  (coffee/dinner/walk/activity/blind/double/speed/casual/serious/
+  one-night stand), Food & Drink, Free Time, Nightlife, Sport (23
+  subtypes), Travel, Other. Subtype auto-fills title/duration; stored as
+  `category` + `subcategory` (migration 0008), shown on cards/swipe.
+- **18+ gate**: Dating, Nightlife and alcohol subtypes (beer/wine/
+  cocktails/bar/lounge/nightclub/…) require a logged-in account with age
+  18+ in Profile — enforced in UI and API (403). Dating defaults private.
+  Report plan + block organizer buttons on plan detail.
+- **Add friend from the event**: ＋ Add friend on co-attendees/organizer →
+  friend request (notification + Friends → Friend requests, accept/
+  decline, sender pending/cancel, no duplicates, no email exposure).
+  Migration 0007.
+- **Calendar + Free Time, Groups + polls, plan chat, Recent → PlanGram,
+  opt-in live location**: see v5 section below. Group plans default
+  max-people to group size (editable smaller); plan members can add
+  friends to an open plan (organizer notified).
+- **Phone feel**: whole-card swipe drag from anywhere incl. text (velocity
+  flick, spring-back, haptics, touch-action none), tactile press
+  animations (scale under finger, spring back, chip pop, staggered lists,
+  reduced-motion respected), no horizontal overflow at 360/390/412 px.
+- **Install/mascot**: install UI disappears once installed and never
+  returns after X unless re-enabled in Profile → Settings ("Show install
+  prompt"); mascot tip X silences tips permanently ("Show mascot tips"
+  toggle brings them back). Per-device persistence.
+- Tests: 25/25. Migrations 0006–0008 applied to production D1.
+
+## v5 Miro-board features (2026-12-31)
+
+Built from Venno's Miro board (Plan / Contacts / Calendar / Settings,
+Private orange / Public green, Active → Recent → ThePlanGram):
+
+- **Calendar**: month view, Monday-first. Private day = orange, public =
+  green, both = half-and-half, dots under the date, today outlined, tap a
+  day to list its events. Tabs: All / Private / Public / **Free Time**.
+- **Free Time**: set free/busy blocks (date range, optional weekly marker),
+  share toggle (friends / groups / all / nobody), see friends'/group-mates'
+  blocks and computed overlaps ("you're both free…") with one-tap Plan it.
+- **Groups**: create (name, description, cover, members from friends),
+  group page with members, admin/member roles, invite friends, leave,
+  admin delete, group chat, make-a-plan-for-group (members auto-invited),
+  and **polls** (activity or time options, vote/change vote, close poll →
+  creates the plan from the winner and invites the group).
+- **Plan chat**: members-only chat inside the plan (organizer/invited/
+  "I'm in"), reply quotes, reactions (❤️😂👍🔥🎉), basic seen-by. Comments
+  still exist below for everyone with the link.
+- **Recent → ThePlanGram**: finished plans sit in Recent for 7 days
+  (share / repeat / delete-from-my-view / edit, who saw the invite, who
+  checked in "I was there"), then live in the PlanGram photo grid: cover +
+  uploaded photos with captions, category filter, private/public toggle
+  (private only your own/invited), **TOP day / week / month / all-time**
+  leaderboard by likes. Note: PlanGram lists finished plans in the chosen
+  period while Recent highlights the first 7 days (not a strict day-8 gate).
+- **Small board items**: plan duration slider (+hours, shown on the plan),
+  member-limit slider in create, invite seen-tracking (organizer sees who
+  opened the plan).
+- **Live location**: strictly opt-in per plan. Members only, sharing window
+  opens 2 h before start and auto-expires at plan end, stop deletes the
+  pin. Foreground only — the phone sends position while the plan page is
+  open and sharing is on; no background tracking. Privacy copy is on the card.
+- **Nav**: Home / Swipe / + / Calendar / More (My plans, Groups, Friends,
+  PlanGram, Map, Profile).
+- **Phone feel**: swipe card owns the screen (banner/headline hidden in
+  swipe mode), `touch-action:none` (no scroll fighting), velocity flick +
+  spring-back physics, haptics (`navigator.vibrate`) at the decision
+  threshold / on swipe / match moment, 82 px thumb-zone ♥ button above the
+  bottom nav, safe-area insets, 100dvh layouts, no horizontal overflow,
+  ≥44 px tap targets, viewport-fit cover.
+- **Install prompt**: disappears once installed (standalone/fullscreen/
+  minimal-ui display-mode, `navigator.standalone`, `appinstalled` event,
+  `getInstalledRelatedApps()` + manifest `related_applications`) and never
+  shows inside the installed app. **X on the banner = gone permanently**
+  (no snooze); re-enable only via Profile → Settings → "Show install
+  prompt". Same for the blob: X on a mascot tip silences tips permanently,
+  Profile → Settings → "Show mascot tips" brings them back. Both persist
+  per device (localStorage).
+- Migration `migrations/0006_v5_miro.sql` (applied to production D1,
+  recorded in `d1_migrations`). Tests: 23/23.
+
 ## v4 app polish (2026-12-31)
 
 - **Logged-in app shell**: after login you land in the app (greeting, stats,

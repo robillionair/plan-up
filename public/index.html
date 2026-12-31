@@ -34,7 +34,7 @@
 
 <main>
   <p id="flash" class="flash" hidden></p>
-  <div id="installBanner" class="install-banner" hidden>
+  <div id="installBanner" class="install-banner install-ui" hidden>
     <span class="mascot-slot" data-mascot="44" aria-hidden="true"></span>
     <div class="install-text"><b>Install Plan Up</b><span id="installSub">Home-screen app, full screen, one tap to your plans.</span></div>
     <button class="primary install-go" id="installGo" type="button">Install</button>
@@ -43,35 +43,26 @@
 
   <!-- APP HOME (logged in) -->
   <section id="view-app" hidden>
-    <div class="app-head">
-      <div>
-        <p class="eyebrow dark" id="appDate"></p>
-        <h2 class="app-greeting" id="appGreeting">Hey</h2>
-        <p class="muted" id="appSub">What are we doing, then?</p>
-      </div>
-      <span class="mascot-slot app-mascot" data-mascot="76" aria-hidden="true"></span>
-    </div>
+    <button class="new-activity" data-nav="create" type="button">New Activity <span>＋</span></button>
+    <p class="muted center" id="appSub" style="margin:4px 0"></p>
     <div id="mascotTip"></div>
-    <div class="stat-row" id="appStats"></div>
-    <div class="quick-actions">
-      <button class="qa qa-swipe" data-nav="discover" type="button"><span>🃏</span>Swipe plans</button>
-      <button class="qa" data-nav="create" type="button"><span>＋</span>New plan</button>
-      <button class="qa" data-nav="friends" type="button"><span>👥</span>Friends</button>
-      <button class="qa" id="qaInstall" type="button"><span>📲</span>Install app</button>
+    <h2 class="miro-h">Active</h2>
+    <div id="appNext"></div>
+    <h2 class="miro-h">Recent</h2>
+    <div id="appRecent"></div>
+    <div class="plan-seg home-seg">
+      <button type="button" data-nav="create">Make Plan</button>
+      <button type="button" data-nav="discover">Join Plan</button>
     </div>
-    <div class="section-head"><h2>Up next for you</h2>
-      <button class="ghost small-btn" data-nav="mine" type="button">All my plans</button></div>
-    <div id="appNext" class="cards"></div>
-    <div class="section-head"><h2>Notifications</h2>
-      <button class="ghost small-btn" id="notifReadAll" type="button">Mark all read</button></div>
-    <div id="appNotifs"></div>
-    <div class="section-head"><h2>Public near you</h2>
-      <button class="ghost small-btn" data-nav="discover" type="button">Swipe instead 🃏</button></div>
-    <div id="appPublic" class="cards"></div>
+    <div id="appNotifs" hidden></div>
+    <button id="notifReadAll" type="button" hidden></button>
+    <div id="appStats" hidden></div><div id="appPublic" hidden></div>
+    <span id="appGreeting" hidden></span><span id="appDate" hidden></span>
   </section>
 
   <!-- DISCOVER / SWIPE -->
   <section id="view-discover" hidden>
+    <div class="plan-top" data-plan-top></div>
     <div class="page-head discover-head">
       <p class="eyebrow dark">Discover</p>
       <h2 class="page-title">Swipe a plan</h2>
@@ -183,12 +174,23 @@
 
   <!-- CREATE -->
   <section id="view-create" hidden>
+    <div class="plan-top" data-plan-top></div>
     <div class="page-head">
       <p class="eyebrow dark">Under 30 seconds</p>
       <h2 class="page-title">What’s the plan?</h2>
       <p class="muted">Name it, pick a time, drop a pin if you like. You get one link to send everywhere.</p>
     </div>
-    <form id="createForm" class="card form-card">
+    <div id="wizard" class="card form-card">
+      <div class="wiz-progress" aria-hidden="true"><i id="wizBar"></i></div>
+      <p class="muted small" id="wizStepLabel" style="margin:8px 0 0"></p>
+      <div id="wizBody"></div>
+      <div class="wiz-nav">
+        <button type="button" class="ghost" id="wizBack">← Back</button>
+        <button type="button" class="ghost" id="wizSkip">Skip</button>
+        <button type="button" class="primary" id="wizNext">Next →</button>
+      </div>
+    </div>
+    <form id="createForm" class="card form-card" hidden>
       <label class="field"><span>Plan title *</span>
         <input name="title" required maxlength="120" placeholder="Sauna, run, coffee, board games…" autocomplete="off">
       </label>
@@ -209,6 +211,9 @@
         <label class="field"><span>When? *</span>
           <input name="starts_at" type="datetime-local" required>
         </label>
+        <label class="field"><span>How long? <b id="durationOut">2h</b></span>
+          <input name="duration_hours" id="durationRange" type="range" min="0.5" max="12" step="0.5" value="2">
+          <small class="muted">+3h party, 1h coffee — your call.</small></label>
         <label class="field"><span>Repeat</span>
           <select name="recurring">
             <option value="none">Just once</option>
@@ -233,8 +238,9 @@
         <label class="field"><span>Your name <span id="creatorNameHint">*</span></span>
           <input name="creator_name" maxlength="60" placeholder="So friends know who’s asking" autocomplete="name">
         </label>
-        <label class="field"><span>Max people (optional)</span>
-          <input name="capacity" type="number" min="1" max="10000" placeholder="No limit">
+        <label class="field"><span>Max people <b id="capacityOut">no limit</b></span>
+          <input name="capacity_range" id="capacityRange" type="range" min="0" max="60" step="1" value="0">
+          <input name="capacity" id="capacityInput" type="number" min="1" max="10000" placeholder="No limit">
         </label>
       </div>
       <fieldset class="vis-field">
@@ -244,6 +250,10 @@
         <label class="vis-option"><input type="radio" name="visibility" value="public">
           <span><b>🌍 Public</b><small>On the map for everyone. Anyone can request to join; you approve.</small></span></label>
       </fieldset>
+      <div id="groupPlanBox" hidden>
+        <label class="field"><span>Make it for a group (optional)</span>
+          <select name="group_id" id="groupSelect"><option value="">No group</option></select></label>
+      </div>
       <div id="inviteFriendsBox" hidden>
         <label class="field"><span>Invite friends</span></label>
         <div id="inviteFriendsList" class="checks"></div>
@@ -262,6 +272,7 @@
 
   <!-- MINE -->
   <section id="view-mine" hidden>
+    <div class="plan-top" data-plan-top></div>
     <div class="page-head">
       <p class="eyebrow dark">Your lineup</p>
       <h2 class="page-title">My plans</h2>
@@ -278,6 +289,62 @@
       <p class="muted">Invite by code or link. Then pull them into any plan in one tap.</p>
     </div>
     <div id="friendsBox"></div>
+  </section>
+
+  <!-- CALENDAR + FREE TIME -->
+  <section id="view-calendar" hidden>
+    <div class="page-head">
+      <p class="eyebrow dark">Calendar</p>
+      <h2 class="page-title">Your month, coloured</h2>
+      <p class="muted"><span class="dot-legend priv"></span> Private is orange.
+        <span class="dot-legend pub"></span> Public is green. Both on one day = half and half.</p>
+    </div>
+    <div class="seg" role="tablist" aria-label="Calendar filter">
+      <button type="button" data-cal-tab="all" class="active">All</button>
+      <button type="button" data-cal-tab="private">🔒 Private</button>
+      <button type="button" data-cal-tab="public">🌍 Public</button>
+      <button type="button" data-cal-tab="freetime">🟢 Free Time</button>
+    </div>
+    <div id="calendarBox"></div>
+    <div id="calendarDay"></div>
+    <div id="freetimeBox" hidden></div>
+  </section>
+
+  <!-- GROUPS -->
+  <section id="view-groups" hidden>
+    <div class="page-head">
+      <p class="eyebrow dark">Contacts</p>
+      <h2 class="page-title">Groups</h2>
+      <p class="muted">Your crews. Chat, poll the activity or the time, and the winner becomes a plan.</p>
+    </div>
+    <div id="groupsBox"></div>
+    <div id="groupDetail"></div>
+  </section>
+
+  <!-- PLANGRAM -->
+  <section id="view-plangram" hidden>
+    <div class="page-head">
+      <p class="eyebrow dark">ThePlanGram</p>
+      <h2 class="page-title">Plans that happened 📸</h2>
+      <p class="muted">Finished plans live in Recent for 7 days, then here forever. Like the best ones — TOP of the day, week, month, all time.</p>
+    </div>
+    <div id="plangramBox"></div>
+  </section>
+
+  <!-- MORE -->
+  <section id="view-more" hidden>
+    <div class="page-head">
+      <p class="eyebrow dark">Everything else</p>
+      <h2 class="page-title">More Plan Up</h2>
+    </div>
+    <div class="more-grid">
+      <button class="qa" data-nav="mine" type="button"><span>🎟️</span>My plans</button>
+      <button class="qa" data-nav="groups" type="button"><span>👨‍👩‍👧</span>Groups</button>
+      <button class="qa" data-nav="friends" type="button"><span>👥</span>Friends</button>
+      <button class="qa" data-nav="plangram" type="button"><span>📸</span>PlanGram</button>
+      <button class="qa" data-nav="landing" type="button"><span>🌴</span>Map &amp; public</button>
+      <button class="qa" data-nav="auth" type="button"><span>◉</span>Profile</button>
+    </div>
   </section>
 
   <!-- AUTH / PROFILE -->
@@ -307,14 +374,14 @@
   </section>
 </main>
 
-<footer>Plan Up · No ads, no tracking, no live location. Map © OpenStreetMap contributors.</footer>
+<footer>Plan Up · No ads, no tracking. Live location only if you opt in per plan. Map © OpenStreetMap contributors.</footer>
 
 <nav class="bottom-nav" aria-label="Main">
-  <button data-nav="home" class="active" type="button"><span class="nav-ico">🌴</span><span>Home</span></button>
-  <button data-nav="discover" type="button"><span class="nav-ico">🃏</span><span>Swipe</span></button>
+  <button data-nav="home" class="active" type="button"><span class="nav-ico">◎</span><span>PLAN</span></button>
+  <button data-nav="friends" type="button"><span class="nav-ico">👥</span><span>Contacts</span></button>
   <button data-nav="create" class="fab" type="button" aria-label="New plan"><span>＋</span></button>
-  <button data-nav="mine" type="button"><span class="nav-ico">🎟️</span><span>Plans</span></button>
-  <button data-nav="auth" type="button"><span class="nav-ico">◉</span><span>Profile</span></button>
+  <button data-nav="calendar" type="button"><span class="nav-ico">📅</span><span>Calendar</span></button>
+  <button data-nav="auth" type="button"><span class="nav-ico">⚙️</span><span>Settings</span></button>
 </nav>
 
 <!-- FIRST-LOGIN WELCOME: PUSH ME -> fullscreen video -->

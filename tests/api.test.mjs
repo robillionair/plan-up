@@ -12,6 +12,9 @@ function makeEnv() {
   db.exec(readFileSync(new URL("../migrations/0003_v4.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("../migrations/0004_images.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("../migrations/0005_demo_seed.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0006_v5_miro.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0007_friend_requests.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0008_taxonomy.sql", import.meta.url), "utf8"));
   const DB = {
     prepare(sql) {
       const stmt = db.prepare(sql);
@@ -381,4 +384,265 @@ test("v4 image upload: auth, magic bytes, size cap, round-trip", async () => {
   // uploaded image usable as avatar
   const prof = await call("PATCH", "me/profile", { avatar_url: up.data.url }, { cookie: aliceCookie });
   assert.equal(prof.data.user.avatar_url, up.data.url);
+});
+
+test("v5 duration, capacity, calendar dots data, seen invites", async () => {
+  const r = await call("POST", "plans", { title: "Long sauna", starts_at: future(2),
+    visibility: "private", duration_hours: 3.5, capacity: 6 }, { cookie: aliceCookie });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.plan.duration_hours, 3.5);
+  assert.equal((await call("POST", "plans", { title: "Too long", starts_at: future(2),
+    duration_hours: 100 }, { cookie: aliceCookie })).status, 400);
+  const meAlice = await call("GET", "me", undefined, { cookie: aliceCookie });
+  const bobId = meAlice.data.friends[0].id;
+  await call("POST", `plans/${r.data.plan.code}/invite-friends`, { friend_ids: [bobId] },
+    { cookie: aliceCookie });
+  let org = await call("GET", `plans/${r.data.plan.code}`, undefined, { cookie: aliceCookie });
+  assert.equal(org.data.invites.length, 1);
+  assert.equal(org.data.invites[0].seen_at, null);
+  await call("GET", `plans/${r.data.plan.code}`, undefined, { cookie: bobCookie });
+  org = await call("GET", `plans/${r.data.plan.code}`, undefined, { cookie: aliceCookie });
+  assert.ok(org.data.invites[0].seen_at, "invite marked seen after Bob opens plan");
+  const month = r.data.plan.starts_at.slice(0, 7);
+  const cal = await call("GET", `me/calendar?month=${month}`, undefined, { cookie: aliceCookie });
+  assert.ok(cal.data.plans.some(p => p.code === r.data.plan.code && p.visibility === "private"));
+  assert.equal((await call("GET", "me/calendar")).status, 401);
+});
+
+test("v5 free time: blocks, share privacy, friend overlap", async () => {
+  const start = new Date(Date.now() + 864e5); start.setHours(18, 0, 0, 0);
+  const end = new Date(start.getTime() + 4 * 3600e3);
+  assert.equal((await call("POST", "me/freetime", { kind: "free",
+    starts_at: start.toISOString(), ends_at: end.toISOString(), label: "Free evening" },
+    { cookie: aliceCookie })).status, 201);
+  const bStart = new Date(start.getTime() + 3600e3), bEnd = new Date(end.getTime() + 3600e3);
+  await call("POST", "me/freetime", { kind: "free", starts_at: bStart.toISOString(),
+    ends_at: bEnd.toISOString() }, { cookie: bobCookie });
+  let friends = await call("GET", "me/freetime/friends", undefined, { cookie: aliceCookie });
+  assert.ok(friends.data.people.some(p => p.user.name === "Bob"));
+  assert.ok(friends.data.overlaps.some(o => o.name === "Bob"));
+  // Bob hides free time -> disappears for Alice
+  await call("POST", "me/freetime/share", { share: "none" }, { cookie: bobCookie });
+  friends = await call("GET", "me/freetime/friends", undefined, { cookie: aliceCookie });
+  assert.ok(!friends.data.people.some(p => p.user.name === "Bob"));
+  await call("POST", "me/freetime/share", { share: "friends" }, { cookie: bobCookie });
+  assert.equal((await call("POST", "me/freetime", { starts_at: end.toISOString(),
+    ends_at: start.toISOString() }, { cookie: aliceCookie })).status, 400);
+});
+
+let groupId;
+test("v5 groups: create, members, chat, polls vote+close creates plan", async () => {
+  const meAlice = await call("GET", "me", undefined, { cookie: aliceCookie });
+  const bobId = meAlice.data.friends[0].id;
+  const g = await call("POST", "groups", { name: "Best Friends", member_ids: [bobId],
+    cover_preset: "neon" }, { cookie: aliceCookie });
+  assert.equal(g.status, 201); groupId = g.data.group.id;
+  assert.equal((await call("GET", `groups/${groupId}`)).status, 403);
+  const detail = await call("GET", `groups/${groupId}`, undefined, { cookie: bobCookie });
+  assert.equal(detail.data.members.length, 2);
+  assert.equal(detail.data.role, "member");
+  assert.equal((await call("POST", `groups/${groupId}/messages`, { body: "Hei, 14:10 sobib" },
+    { cookie: bobCookie })).status, 201);
+  const poll = await call("POST", `groups/${groupId}/polls`, {
+    question: "What shall we do?", kind: "activity", options: ["Sauna", "Padel", "Cinema"],
+  }, { cookie: aliceCookie });
+  assert.equal(poll.status, 201);
+  let det = await call("GET", `groups/${groupId}`, undefined, { cookie: aliceCookie });
+  const sauna = det.data.polls[0].options.find(o => o.label === "Sauna");
+  const padel = det.data.polls[0].options.find(o => o.label === "Padel");
+  await call("POST", `groups/${groupId}/polls/${poll.data.poll_id}/vote`,
+    { option_id: sauna.id }, { cookie: aliceCookie });
+  await call("POST", `groups/${groupId}/polls/${poll.data.poll_id}/vote`,
+    { option_id: sauna.id }, { cookie: bobCookie });
+  await call("POST", `groups/${groupId}/polls/${poll.data.poll_id}/vote`,
+    { option_id: padel.id }, { cookie: bobCookie }); // change vote
+  det = await call("GET", `groups/${groupId}`, undefined, { cookie: aliceCookie });
+  assert.equal(det.data.polls[0].options.find(o => o.label === "Sauna").votes, 1);
+  assert.equal(det.data.polls[0].options.find(o => o.label === "Padel").votes, 1);
+  const closed = await call("POST", `groups/${groupId}/polls/${poll.data.poll_id}/close`,
+    { starts_at: future(5), place_name: "Iglupark" }, { cookie: aliceCookie });
+  assert.equal(closed.status, 200);
+  assert.ok(closed.data.plan_code);
+  const plan = await call("GET", `plans/${closed.data.plan_code}`, undefined, { cookie: bobCookie });
+  assert.equal(plan.data.plan.group_id, groupId);
+  assert.equal(plan.data.viewer.is_invited, true);
+  // group plan via create form invites members
+  const gp = await call("POST", "plans", { title: "Group dinner", starts_at: future(6),
+    group_id: groupId }, { cookie: bobCookie });
+  assert.equal(gp.status, 201);
+  const meAlice2 = await call("GET", "me", undefined, { cookie: aliceCookie });
+  assert.ok(meAlice2.data.plans.some(p => p.code === gp.data.plan.code));
+  // leave + admin delete authz
+  assert.equal((await call("POST", `groups/${groupId}/delete`, {}, { cookie: bobCookie })).status, 403);
+});
+
+test("v5 plan chat: members only, reply, react, seen", async () => {
+  const plan = await call("POST", "plans", { title: "Chat plan", starts_at: future(2),
+    visibility: "private" }, { cookie: aliceCookie });
+  const code = plan.data.plan.code;
+  assert.equal((await call("GET", `plans/${code}/chat`)).status, 403);
+  assert.equal((await call("GET", `plans/${code}/chat`, undefined, { cookie: bobCookie })).status, 403);
+  const m1 = await call("POST", `plans/${code}/chat`, { body: "Even members chat here" },
+    { cookie: aliceCookie });
+  assert.equal(m1.status, 201);
+  const meAlice = await call("GET", "me", undefined, { cookie: aliceCookie });
+  await call("POST", `plans/${code}/invite-friends`,
+    { friend_ids: [meAlice.data.friends[0].id] }, { cookie: aliceCookie });
+  const bobView = await call("GET", `plans/${code}/chat`, undefined, { cookie: bobCookie });
+  assert.equal(bobView.data.messages.length, 1);
+  const m2 = await call("POST", `plans/${code}/chat`,
+    { body: "14:10 works for me", reply_to_id: m1.data.id }, { cookie: bobCookie });
+  assert.equal(m2.status, 201);
+  const react = await call("POST", `plans/${code}/chat/${m1.data.id}/react`,
+    { emoji: "🔥" }, { cookie: bobCookie });
+  assert.equal(react.data.reacted, true);
+  const aliceView = await call("GET", `plans/${code}/chat`, undefined, { cookie: aliceCookie });
+  const first = aliceView.data.messages.find(m => m.id === m1.data.id);
+  assert.ok(first.seen_by.includes("Bob"));
+  assert.equal(first.reactions[0].emoji, "🔥");
+  assert.equal(aliceView.data.messages.find(m => m.id === m2.data.id).reply_to_id, m1.data.id);
+});
+
+test("v5 recent -> plangram: check-in, like, photo, repeat, hide, privacy", async () => {
+  const past = new Date(Date.now() - 12 * 3600e3).toISOString();
+  const plan = await call("POST", "plans", { title: "Yesterday sauna", starts_at: past,
+    visibility: "public", category: "sauna", duration_hours: 2 }, { cookie: aliceCookie });
+  assert.equal(plan.status, 201);
+  const code = plan.data.plan.code;
+  await call("POST", `plans/${code}/respond`, { status: "in" }, { cookie: bobCookie })
+    .catch(() => {});
+  // Bob is not invited to a public plan; organizer invites him, then he is in + checks in
+  const meAlice = await call("GET", "me", undefined, { cookie: aliceCookie });
+  await call("POST", `plans/${code}/invite-friends`,
+    { friend_ids: [meAlice.data.friends[0].id] }, { cookie: aliceCookie });
+  await call("POST", `plans/${code}/respond`, { status: "in" }, { cookie: bobCookie });
+  assert.equal((await call("POST", `plans/${code}/checkin`, {}, { cookie: bobCookie })).status, 200);
+  const recent = await call("GET", "me/recent", undefined, { cookie: aliceCookie });
+  const item = recent.data.recent.find(p => p.code === code);
+  assert.ok(item, "finished plan in Recent");
+  assert.equal(item.came, 1);
+  const like = await call("POST", `plans/${code}/like`, {}, { cookie: bobCookie });
+  assert.equal(like.data.liked, true); assert.equal(like.data.likes, 1);
+  const photo = await call("POST", `plans/${code}/plangram-photo`,
+    { photo_url: "https://example.com/sauna.jpg", caption: "Best steam" }, { cookie: bobCookie });
+  assert.equal(photo.status, 201);
+  const gram = await call("GET", "plangram?period=week&visibility=public&category=sauna",
+    undefined, { cookie: aliceCookie });
+  const post = gram.data.plans.find(p => p.code === code);
+  assert.ok(post && post.likes === 1 && post.photos.length === 1 && post.liked_by_me === false);
+  const repeat = await call("POST", `plans/${code}/repeat`, { starts_at: future(7) },
+    { cookie: aliceCookie });
+  assert.equal(repeat.status, 201);
+  assert.notEqual(repeat.data.plan.code, code);
+  await call("POST", `plans/${code}/hide`, {}, { cookie: aliceCookie });
+  const recent2 = await call("GET", "me/recent", undefined, { cookie: aliceCookie });
+  assert.ok(!recent2.data.recent.some(p => p.code === code));
+  // private plangram requires login and only shows own/invited
+  assert.equal((await call("GET", "plangram?visibility=private")).status, 401);
+});
+
+test("v5 live location: opt-in only, window, members only, stop", async () => {
+  const soon = new Date(Date.now() + 3600e3).toISOString();
+  const plan = await call("POST", "plans", { title: "Meet at gate", starts_at: soon,
+    visibility: "private", duration_hours: 3 }, { cookie: aliceCookie });
+  const code = plan.data.plan.code;
+  assert.equal((await call("POST", `plans/${code}/location`,
+    { lat: 59.44, lng: 24.75 }, { cookie: bobCookie })).status, 403);
+  const share = await call("POST", `plans/${code}/location`,
+    { lat: 59.44, lng: 24.75, label: "At the gate" }, { cookie: aliceCookie });
+  assert.equal(share.status, 200); assert.equal(share.data.sharing, true);
+  const meAlice = await call("GET", "me", undefined, { cookie: aliceCookie });
+  await call("POST", `plans/${code}/invite-friends`,
+    { friend_ids: [meAlice.data.friends[0].id] }, { cookie: aliceCookie });
+  const view = await call("GET", `plans/${code}/location`, undefined, { cookie: bobCookie });
+  assert.equal(view.data.shares.length, 1);
+  assert.equal(view.data.shares[0].label, "At the gate");
+  await call("POST", `plans/${code}/location/stop`, {}, { cookie: aliceCookie });
+  const after = await call("GET", `plans/${code}/location`, undefined, { cookie: bobCookie });
+  assert.equal(after.data.shares.length, 0);
+  // far-future plan: sharing window closed
+  const far = await call("POST", "plans", { title: "Far away", starts_at: future(10) },
+    { cookie: aliceCookie });
+  assert.equal((await call("POST", `plans/${far.data.plan.code}/location`,
+    { lat: 59.44, lng: 24.75 }, { cookie: aliceCookie })).status, 409);
+});
+
+test("friend request from event: send, pending both ways, accept; decline + re-request; cancel", async () => {
+  const su = async (name, email) => {
+    const r = await call("POST", "auth/signup", { name, email, password: "password-123" });
+    return { user: r.data.user, cookie: r.cookie.split(";")[0] };
+  };
+  const A = await su("FR A", "fra@example.com");
+  const B = await su("FR B", "frb@example.com");
+  const C = await su("FR C", "frc@example.com");
+  const plan = (await call("POST", "plans",
+    { title: "Co-attendee sauna", starts_at: future(2), visibility: "public" },
+    { cookie: A.cookie })).data.plan;
+  await call("POST", `plans/${plan.code}/respond`, { status: "in" }, { cookie: B.cookie });
+  assert.equal((await call("POST", "friends/request", { user_id: A.user.id }, { cookie: A.cookie })).status, 400);
+  assert.equal((await call("POST", "friends/request", { user_id: B.user.id })).status, 401);
+  const sent = await call("POST", "friends/request",
+    { user_id: B.user.id, plan_code: plan.code }, { cookie: A.cookie });
+  assert.equal(sent.status, 201); assert.equal(sent.data.status, "pending");
+  const dup = await call("POST", "friends/request", { user_id: B.user.id }, { cookie: A.cookie });
+  assert.equal(dup.data.request_id, sent.data.request_id);
+  const rev = await call("POST", "friends/request", { user_id: A.user.id }, { cookie: B.cookie });
+  assert.equal(rev.data.direction, "incoming"); assert.equal(rev.data.request_id, sent.data.request_id);
+  const bReq = (await call("GET", "friends/requests", undefined, { cookie: B.cookie })).data;
+  assert.equal(bReq.incoming.length, 1); assert.equal(bReq.incoming[0].user.email, undefined);
+  assert.equal(bReq.incoming[0].plan_code, plan.code);
+  const detail = (await call("GET", `plans/${plan.code}`, undefined, { cookie: A.cookie })).data;
+  assert.deepEqual(detail.viewer.friend_request_out, [B.user.id]);
+  const notifs = (await call("GET", "me/notifications", undefined, { cookie: B.cookie })).data;
+  assert.ok(notifs.notifications.some(n => n.type === "friend_request"));
+  assert.equal((await call("POST", `friends/requests/${sent.data.request_id}/accept`, {}, { cookie: A.cookie })).status, 403);
+  assert.equal((await call("POST", `friends/requests/${sent.data.request_id}/accept`, {}, { cookie: B.cookie })).data.status, "accepted");
+  const meA = (await call("GET", "me", undefined, { cookie: A.cookie })).data;
+  assert.ok(meA.friends.some(f => f.id === B.user.id));
+  assert.equal((await call("POST", "friends/request", { user_id: B.user.id }, { cookie: A.cookie })).data.status, "already_friends");
+  const s2 = await call("POST", "friends/request", { user_id: C.user.id }, { cookie: A.cookie });
+  await call("POST", `friends/requests/${s2.data.request_id}/decline`, {}, { cookie: C.cookie });
+  const s3 = await call("POST", "friends/request", { user_id: C.user.id }, { cookie: A.cookie });
+  assert.equal(s3.data.status, "pending"); assert.equal(s3.data.request_id, s2.data.request_id);
+  assert.equal((await call("POST", `friends/requests/${s3.data.request_id}/cancel`, {}, { cookie: C.cookie })).status, 403);
+  assert.equal((await call("POST", `friends/requests/${s3.data.request_id}/cancel`, {}, { cookie: A.cookie })).data.status, "cancelled");
+  assert.equal((await call("GET", "friends/requests", undefined, { cookie: C.cookie })).data.incoming.length, 0);
+});
+
+test("taxonomy: subtype stored, dating/alcohol 18+ gated, report+block", async () => {
+  const su = async (name, email, age) => {
+    const r = await call("POST", "auth/signup", { name, email, password: "password-123" });
+    const cookie = r.cookie.split(";")[0];
+    if (age) await call("PATCH", "me/profile", { name, age }, { cookie });
+    return { user: r.data.user, cookie };
+  };
+  const adult = await su("Adult", "adult@example.com", 30);
+  const noAge = await su("NoAge", "noage@example.com", null);
+  // anonymous + no-age blocked from dating
+  assert.equal((await call("POST", "plans",
+    { title: "Blind date", creator_name: "Anon", starts_at: future(2), category: "dating", subcategory: "blind-date" })).status, 403);
+  assert.equal((await call("POST", "plans",
+    { title: "Blind date", starts_at: future(2), category: "dating", subcategory: "blind-date" },
+    { cookie: noAge.cookie })).status, 403);
+  // alcohol subtype gated even in food-drink
+  assert.equal((await call("POST", "plans",
+    { title: "Beer", starts_at: future(2), category: "food-drink", subcategory: "beer" },
+    { cookie: noAge.cookie })).status, 403);
+  // adult dating ok, subtype stored + returned
+  const d = await call("POST", "plans",
+    { title: "Blind date", starts_at: future(2), category: "dating", subcategory: "blind-date",
+      visibility: "private" }, { cookie: adult.cookie });
+  assert.equal(d.status, 201);
+  assert.equal(d.data.plan.category, "dating");
+  assert.equal(d.data.plan.subcategory, "blind-date");
+  // sport gym for anyone
+  const g = await call("POST", "plans",
+    { title: "Gym session", creator_name: "Anon", starts_at: future(1), category: "sport", subcategory: "gym-weights" });
+  assert.equal(g.status, 201); assert.equal(g.data.plan.subcategory, "gym-weights");
+  // report + block
+  assert.equal((await call("POST", `plans/${d.data.plan.code}/report`,
+    { reason: "test" }, { cookie: noAge.cookie })).data.reported, true);
+  assert.equal((await call("POST", `users/${adult.user.id}/block`, {}, { cookie: noAge.cookie })).data.blocked, true);
+  assert.equal((await call("POST", "friends/request", { user_id: noAge.user.id },
+    { cookie: adult.cookie })).status, 403);
 });
